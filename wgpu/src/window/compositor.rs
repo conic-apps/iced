@@ -338,6 +338,45 @@ impl graphics::Compositor for Compositor {
         );
     }
 
+    fn set_resizing(
+        &mut self,
+        surface: &mut Self::Surface,
+        width: u32,
+        height: u32,
+        resizing: bool,
+    ) {
+        #[cfg(target_os = "macos")]
+        {
+            // `presentsWithTransaction` commits the frame in the same Core
+            // Animation transaction as the resize, instead of letting the window
+            // server stretch the previous one to the new size until the next
+            // frame arrives.
+            #[allow(unsafe_code)]
+            unsafe {
+                if let Some(hal_surface) =
+                    surface.as_hal::<wgpu::hal::api::Metal>()
+                {
+                    let raw = std::ptr::from_ref::<wgpu::hal::metal::Surface>(
+                        &*hal_surface,
+                    )
+                    .cast_mut();
+
+                    (*raw).present_with_transaction = resizing;
+                }
+            }
+
+            // The flag is read when the surface is configured, which is what puts
+            // it on the Metal layer; `present` reads it again for every acquired
+            // frame.
+            if width > 0 && height > 0 {
+                self.configure_surface(surface, width, height);
+            }
+        }
+
+        #[cfg(not(target_os = "macos"))]
+        let _ = (surface, width, height, resizing);
+    }
+
     fn information(&self) -> compositor::Information {
         let information = self.adapter.get_info();
 

@@ -1,7 +1,8 @@
 # Conic's patch on top of iced
 
-Branch `conic` is tag `0.14.0` of `iced-rs/iced` plus one change: **groups**,
-which give a subtree an opacity, a rounded clip and a blurred backdrop.
+`master` is tag `0.14.0` of `iced-rs/iced` plus two changes: **groups**, which
+give a subtree an opacity, a rounded clip and a blurred backdrop, and
+**resize presentation on Metal**.
 
 ## What the patch adds
 
@@ -55,3 +56,26 @@ pixels back: overlapping children do not bleed through a fade, nested groups
 multiply, an opaque group draws as if it were not there, corners are cut, and
 a backdrop is blurred under its group. Without a `wgpu` adapter the tests skip
 themselves.
+
+## The resize presentation
+
+While a window edge is dragged on macOS, the window server resizes the window
+first and the application presents a frame for the new size afterwards. In
+between, Core Animation stretches the previous frame of the `CAMetalLayer` to
+the new bounds, so every drag step shows the old picture zoomed — in any
+direction.
+
+`iced_graphics::compositor::Compositor::set_resizing` (default: do nothing) lets
+the event loop bracket such a drag: `iced_winit` reports each
+`WindowEvent::Resized` as `true` and the first event of another kind as `false`.
+On macOS `iced_wgpu` answers by setting `present_with_transaction` on the
+`wgpu::hal::metal::Surface` and reconfiguring the surface, which is what pushes
+the flag onto the Metal layer. With the flag on, `wgpu-hal` commits the frame
+with `wait_until_scheduled` and `drawable.present` instead of
+`present_drawable`, so the frame lands in the same Core Animation transaction as
+the resize and the stretched frame is never shown. `egui-wgpu` and `masonry_winit`
+do the same; see `emilk/egui#7641` and `linebender/xilem#1551`.
+
+Only the flags that presentation depends on are touched, and only while the drag
+is in progress: `wait_until_scheduled` blocks the main thread, and every toggle
+reconfigures the surface.

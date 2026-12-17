@@ -77,6 +77,7 @@ where
                 exit_on_close_request,
                 surface,
                 surface_version,
+                resizing: false,
                 renderer,
                 mouse_interaction: mouse::Interaction::None,
                 redraw_at: None,
@@ -169,6 +170,8 @@ where
     pub mouse_interaction: mouse::Interaction,
     pub surface: C::Surface,
     pub surface_version: u64,
+    /// Whether the window is in the middle of an interactive resize.
+    pub resizing: bool,
     pub renderer: P::Renderer,
     pub redraw_at: Option<Instant>,
     preedit: Option<Preedit<P::Renderer>>,

@@ -287,11 +287,12 @@ where
                                     (
                                         ControlFlow::WaitUntil(current),
                                         ControlFlow::WaitUntil(new),
-                                    ) if current < new => {}
+                                    ) if current > Instant::now()
+                                        && current < new => {}
                                     (
-                                        ControlFlow::WaitUntil(target),
+                                        ControlFlow::WaitUntil(current),
                                         ControlFlow::Wait,
-                                    ) if target > Instant::now() => {}
+                                    ) if current > Instant::now() => {}
                                     _ => {
                                         event_loop.set_control_flow(flow);
                                     }
@@ -1109,6 +1110,31 @@ async fn run_instance<P>(
                                 &window.raw,
                                 &window_event,
                             );
+
+                            // A drag of a window edge is a run of `Resized`
+                            // events with the redraws of the same drag in between;
+                            // the first event of another kind ends it.
+                            let resizing = matches!(
+                                window_event,
+                                winit::event::WindowEvent::Resized(_)
+                            );
+
+                            if resizing != window.resizing {
+                                window.resizing = resizing;
+
+                                if let Some(current_compositor) =
+                                    compositor.as_mut()
+                                {
+                                    let size = window.state.physical_size();
+
+                                    current_compositor.set_resizing(
+                                        &mut window.surface,
+                                        size.width,
+                                        size.height,
+                                        resizing,
+                                    );
+                                }
+                            }
 
                             if let Some(event) = conversion::window_event(
                                 window_event,

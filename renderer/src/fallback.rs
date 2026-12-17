@@ -381,6 +381,24 @@ where
         }
     }
 
+    fn set_resizing(
+        &mut self,
+        surface: &mut Self::Surface,
+        width: u32,
+        height: u32,
+        resizing: bool,
+    ) {
+        match (self, surface) {
+            (Self::Primary(compositor), Surface::Primary(surface)) => {
+                compositor.set_resizing(surface, width, height, resizing);
+            }
+            (Self::Secondary(compositor), Surface::Secondary(surface)) => {
+                compositor.set_resizing(surface, width, height, resizing);
+            }
+            _ => unreachable!(),
+        }
+    }
+
     fn load_font(&mut self, font: Cow<'static, [u8]>) {
         delegate!(self, compositor, compositor.load_font(font));
     }

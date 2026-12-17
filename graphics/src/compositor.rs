@@ -62,6 +62,22 @@ pub trait Compositor: Sized {
         height: u32,
     );
 
+    /// Notifies the compositor that the window is being resized interactively
+    /// (`resizing`), or that the interaction ended.
+    ///
+    /// A backend that presents asynchronously uses this to commit its frames
+    /// inside the window system's own resize transaction, so the previous frame
+    /// is never stretched to the new size. The default implementation does
+    /// nothing.
+    fn set_resizing(
+        &mut self,
+        _surface: &mut Self::Surface,
+        _width: u32,
+        _height: u32,
+        _resizing: bool,
+    ) {
+    }
+
     /// Returns [`Information`] used by this [`Compositor`].
     fn information(&self) -> Information;
 

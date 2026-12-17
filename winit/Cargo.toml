@@ -1,7 +1,7 @@
 [package]
 name = "iced_winit"
 description = "A runtime for iced on top of winit"
-version.workspace = true
+version = "0.14.1"
 edition.workspace = true
 authors.workspace = true
 license.workspace = true
