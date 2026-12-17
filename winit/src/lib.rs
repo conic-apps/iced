@@ -37,6 +37,8 @@ pub use clipboard::Clipboard;
 pub use error::Error;
 pub use proxy::Proxy;
 
+use std::time::Duration;
+
 use crate::core::mouse;
 use crate::core::renderer;
 use crate::core::theme;
@@ -63,6 +65,10 @@ use std::borrow::Cow;
 use std::mem::ManuallyDrop;
 use std::slice;
 use std::sync::Arc;
+
+/// How long after the last `Resized`/`Moved` an interactive resize of a
+/// window still counts as running.
+const RESIZE_QUIET: Duration = Duration::from_millis(250);
 
 /// Runs a [`Program`] with the provided settings.
 pub fn run<P>(program: P) -> Result<(), Error>
@@ -726,6 +732,25 @@ async fn run_instance<P>(
                         let now = Instant::now();
 
                         for (_id, window) in window_manager.iter_mut() {
+                            if let Some(resize_until) = window.resize_until
+                                && resize_until <= now
+                            {
+                                window.resize_until = None;
+
+                                if let Some(current_compositor) =
+                                    compositor.as_mut()
+                                {
+                                    let size = window.state.physical_size();
+
+                                    current_compositor.set_resizing(
+                                        &mut window.surface,
+                                        size.width,
+                                        size.height,
+                                        false,
+                                    );
+                                }
+                            }
+
                             if let Some(redraw_at) = window.redraw_at
                                 && redraw_at <= now
                             {
@@ -734,10 +759,10 @@ async fn run_instance<P>(
                             }
                         }
 
-                        if let Some(redraw_at) = window_manager.redraw_at() {
+                        if let Some(timeout) = window_manager.timeout() {
                             let _ =
                                 control_sender.start_send(Control::ChangeFlow(
-                                    ControlFlow::WaitUntil(redraw_at),
+                                    ControlFlow::WaitUntil(timeout),
                                 ));
                         } else {
                             let _ = control_sender.start_send(
@@ -1111,31 +1136,36 @@ async fn run_instance<P>(
                                 &window_event,
                             );
 
-                            // A drag of a window edge is a run of `Resized`
-                            // events, with the redraws of the same drag in between
-                            // and a `Moved` for every step that also moves the
-                            // origin (the left and top edges); the first event of
-                            // another kind ends it.
-                            let resizing = matches!(
+                            // A drag of a window edge arrives as `Resized` events,
+                            // with a `Moved` for every step that also moves the
+                            // origin (the left and top edges). Other events come
+                            // in between — the pointer entering or leaving as the
+                            // window moves under it — so the resize ends on quiet
+                            // rather than on an event: each one pushes the
+                            // deadline out, and the event loop closes the bracket
+                            // when it passes.
+                            if matches!(
                                 window_event,
                                 winit::event::WindowEvent::Resized(_)
                                     | winit::event::WindowEvent::Moved(_)
-                            );
+                            ) {
+                                let starting = window.resize_until.is_none();
+                                window.resize_until =
+                                    Some(Instant::now() + RESIZE_QUIET);
 
-                            if resizing != window.resizing {
-                                window.resizing = resizing;
+                                if starting {
+                                    if let Some(current_compositor) =
+                                        compositor.as_mut()
+                                    {
+                                        let size = window.state.physical_size();
 
-                                if let Some(current_compositor) =
-                                    compositor.as_mut()
-                                {
-                                    let size = window.state.physical_size();
-
-                                    current_compositor.set_resizing(
-                                        &mut window.surface,
-                                        size.width,
-                                        size.height,
-                                        resizing,
-                                    );
+                                        current_compositor.set_resizing(
+                                            &mut window.surface,
+                                            size.width,
+                                            size.height,
+                                            true,
+                                        );
+                                    }
                                 }
                             }
 
@@ -1283,10 +1313,10 @@ async fn run_instance<P>(
                             }
                         }
 
-                        if let Some(redraw_at) = window_manager.redraw_at() {
+                        if let Some(timeout) = window_manager.timeout() {
                             let _ =
                                 control_sender.start_send(Control::ChangeFlow(
-                                    ControlFlow::WaitUntil(redraw_at),
+                                    ControlFlow::WaitUntil(timeout),
                                 ));
                         } else {
                             let _ = control_sender.start_send(

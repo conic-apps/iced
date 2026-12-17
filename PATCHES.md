@@ -91,4 +91,14 @@ the first version of this patch:
   long time — the hangs `emilk/egui#8043` traced to `presentsWithTransaction`
   with a frame latency of 1 (and the reason `emilk/egui#8203` turns the flag off
   altogether at 1). `iced_wgpu` queues one frame by default; the compositor
-  raises it to two while the drag lasts and drops back when it ends.
+  raises it to two when the bracket opens and only lowers it back on the first
+  `present` after the bracket closed. Lowering it in the configure that ends the
+  bracket stalls `next_drawable` for its timeout — a full second — while the last
+  transaction-bound drawable is still out.
+
+The bracket itself ends on quiet, not on an event: a `Resized` or `Moved` pushes
+a 250ms deadline (`RESIZE_QUIET` in `iced_winit`) out and the event loop closes
+the bracket with a `ControlFlow::WaitUntil` wake-up when it passes. Events do
+arrive between the steps of a drag — `CursorEntered` and `CursorLeft` as the
+window moves under the pointer — and an event-based end closed and reopened the
+bracket on every step, which reconfigured the surface twice per step.

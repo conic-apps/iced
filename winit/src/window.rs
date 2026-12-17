@@ -77,7 +77,7 @@ where
                 exit_on_close_request,
                 surface,
                 surface_version,
-                resizing: false,
+                resize_until: None,
                 renderer,
                 mouse_interaction: mouse::Interaction::None,
                 redraw_at: None,
@@ -96,15 +96,25 @@ where
     }
 
     pub fn is_idle(&self) -> bool {
-        self.entries
-            .values()
-            .all(|window| window.redraw_at.is_none())
+        self.entries.values().all(|window| {
+            window.redraw_at.is_none() && window.resize_until.is_none()
+        })
     }
 
     pub fn redraw_at(&self) -> Option<Instant> {
         self.entries
             .values()
             .filter_map(|window| window.redraw_at)
+            .min()
+    }
+
+    /// The next instant the event loop has to wake up at on its own: a redraw
+    /// that was asked for, or a resize bracket that runs out.
+    pub fn timeout(&self) -> Option<Instant> {
+        self.entries
+            .values()
+            .flat_map(|window| [window.redraw_at, window.resize_until])
+            .flatten()
             .min()
     }
 
@@ -170,8 +180,9 @@ where
     pub mouse_interaction: mouse::Interaction,
     pub surface: C::Surface,
     pub surface_version: u64,
-    /// Whether the window is in the middle of an interactive resize.
-    pub resizing: bool,
+    /// Until when the window still counts as being resized interactively;
+    /// `Some` for as long as the resize bracket is open.
+    pub resize_until: Option<Instant>,
     pub renderer: P::Renderer,
     pub redraw_at: Option<Instant>,
     preedit: Option<Preedit<P::Renderer>>,

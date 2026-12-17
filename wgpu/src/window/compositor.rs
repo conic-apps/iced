@@ -18,6 +18,10 @@ pub struct Compositor {
     /// How many frames may be queued for presentation; raised while the window is
     /// being resized, where a transaction-bound drawable is not returned as soon.
     maximum_frame_latency: u32,
+    /// Whether the last `set_resizing` opened a resize bracket.
+    resizing: bool,
+    /// The size the surface was last configured at.
+    configured_size: (u32, u32),
 }
 
 /// A compositor error.
@@ -197,6 +201,8 @@ impl Compositor {
                         engine,
                         settings,
                         maximum_frame_latency: 1,
+                        resizing: false,
+                        configured_size: (0, 0),
                     });
                 }
                 Err(error) => {
@@ -327,6 +333,7 @@ impl graphics::Compositor for Compositor {
         width: u32,
         height: u32,
     ) {
+        self.configured_size = (width, height);
         surface.configure(
             &self.engine.device,
             &wgpu::SurfaceConfiguration {
@@ -369,13 +376,20 @@ impl graphics::Compositor for Compositor {
                 }
             }
 
-            // A transaction-bound drawable is handed back to the layer only when
-            // the transaction commits, so a queue of one frame stalls the next
+            // A transaction-bound drawable goes back to the layer only when the
+            // transaction commits, so a queue of one frame would stall the next
             // acquisition for as long as the resize runs: hold one more frame
-            // while the window is being dragged, and drop back afterwards.
-            // (egui's `presentsWithTransaction` hangs with a frame latency of 1
-            // — emilk/egui#8043 — and this is the same fix's condition.)
-            self.maximum_frame_latency = if resizing { 2 } else { 1 };
+            // while the window is being dragged. (egui's `presentsWithTransaction`
+            // hangs with a frame latency of 1 — emilk/egui#8043 — and this is the
+            // same fix's condition.) Dropping back to one is deferred to the next
+            // `present`: lowering the drawable count in the same configure that
+            // ends the bracket can leave the layer without a free drawable while a
+            // transaction-bound one is still out, which stalls `next_drawable` for
+            // its timeout — a full second here.
+            self.resizing = resizing;
+            if resizing {
+                self.maximum_frame_latency = 2;
+            }
 
             // The flag is read when the surface is configured, which is what puts
             // it on the Metal layer; `present` reads it again for every acquired
@@ -406,6 +420,17 @@ impl graphics::Compositor for Compositor {
         background_color: Color,
         on_pre_present: impl FnOnce(),
     ) -> Result<(), compositor::SurfaceError> {
+        // The bracket is over and the transaction is off; the frame the resize
+        // left can be given back now that nothing holds it.
+        if !self.resizing && self.maximum_frame_latency != 1 {
+            self.maximum_frame_latency = 1;
+
+            let (width, height) = self.configured_size;
+            if width > 0 && height > 0 {
+                self.configure_surface(surface, width, height);
+            }
+        }
+
         present(
             renderer,
             surface,
