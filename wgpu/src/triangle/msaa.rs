@@ -1,4 +1,4 @@
-use crate::core::{Size, Transformation};
+use crate::core::{Rectangle, Size, Transformation};
 use crate::graphics;
 
 use std::num::NonZeroU64;
@@ -335,6 +335,7 @@ impl State {
         pipeline: &Pipeline,
         encoder: &mut wgpu::CommandEncoder,
         target: &wgpu::TextureView,
+        bounds: Rectangle,
     ) {
         let mut render_pass =
             encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -352,6 +353,15 @@ impl State {
                 timestamp_writes: None,
                 occlusion_query_set: None,
             });
+
+        if let Some(bounds) = bounds.snap() {
+            render_pass.set_scissor_rect(
+                bounds.x,
+                bounds.y,
+                bounds.width,
+                bounds.height,
+            );
+        }
 
         render_pass.set_pipeline(&pipeline.raw);
         render_pass.set_bind_group(0, &self.constants, &[]);

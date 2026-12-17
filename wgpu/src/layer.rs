@@ -221,6 +221,10 @@ impl Layer {
         meshes: Vec<Mesh>,
         transformation: Transformation,
     ) {
+        if meshes.is_empty() {
+            return;
+        }
+
         self.flush_meshes();
 
         self.triangles.push(triangle::Item::Group {
@@ -234,6 +238,10 @@ impl Layer {
         cache: mesh::Cache,
         transformation: Transformation,
     ) {
+        if cache.is_empty() {
+            return;
+        }
+
         self.flush_meshes();
 
         self.triangles.push(triangle::Item::Cached {
@@ -247,6 +255,10 @@ impl Layer {
         text: Vec<Text>,
         transformation: Transformation,
     ) {
+        if text.is_empty() {
+            return;
+        }
+
         self.flush_text();
 
         self.text.push(text::Item::Group {

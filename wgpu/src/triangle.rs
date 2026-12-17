@@ -67,10 +67,11 @@ impl Storage {
             hash_map::Entry::Occupied(entry) => {
                 let upload = entry.into_mut();
 
-                if !cache.is_empty()
-                    && (upload.version != cache.version()
-                        || upload.transformation != new_transformation)
-                {
+                if cache.is_empty() {
+                    return;
+                }
+
+                if upload.version != cache.version() {
                     upload.layer.prepare(
                         device,
                         encoder,
@@ -83,6 +84,16 @@ impl Storage {
 
                     upload.batch = cache.downgrade();
                     upload.version = cache.version();
+                    upload.transformation = new_transformation;
+                } else if upload.transformation != new_transformation {
+                    upload.layer.update_uniforms(
+                        device,
+                        encoder,
+                        belt,
+                        cache.batch(),
+                        new_transformation,
+                    );
+
                     upload.transformation = new_transformation;
                 }
             }
@@ -102,7 +113,7 @@ impl Storage {
                 let _ = entry.insert(Upload {
                     layer,
                     transformation: new_transformation,
-                    version: 0,
+                    version: cache.version(),
                     batch: cache.downgrade(),
                 });
 
@@ -316,6 +327,8 @@ fn render<'a>(
             })
         };
 
+        let mut state = RenderState::default();
+
         for (layer, meshes, transformation) in group {
             layer.render(
                 solid,
@@ -323,14 +336,21 @@ fn render<'a>(
                 meshes,
                 bounds,
                 transformation,
+                &mut state,
                 &mut render_pass,
             );
         }
     }
 
     if let Some((state, pipeline)) = msaa {
-        state.render(pipeline, encoder, target);
+        state.render(pipeline, encoder, target, bounds);
     }
+}
+
+#[derive(Debug, Default)]
+struct RenderState {
+    is_solid: Option<bool>,
+    scissor: Option<(u32, u32, u32, u32)>,
 }
 
 #[derive(Debug)]
@@ -338,6 +358,8 @@ pub struct Layer {
     index_buffer: Buffer<u32>,
     solid: solid::Layer,
     gradient: gradient::Layer,
+    solid_uniforms: Vec<Uniforms>,
+    gradient_uniforms: Vec<Uniforms>,
 }
 
 impl Layer {
@@ -355,6 +377,8 @@ impl Layer {
             ),
             solid: solid::Layer::new(device, &solid.constants_layout),
             gradient: gradient::Layer::new(device, &gradient.constants_layout),
+            solid_uniforms: Vec::new(),
+            gradient_uniforms: Vec::new(),
         }
     }
 
@@ -368,13 +392,8 @@ impl Layer {
         meshes: &[Mesh],
         transformation: Transformation,
     ) {
-        // Count the total amount of vertices & indices we need to handle
         let count = mesh::attribute_count_of(meshes);
 
-        // Then we ensure the current attribute buffers are big enough, resizing if necessary.
-        // We are not currently using the return value of these functions as we have no system in
-        // place to calculate mesh diff, or to know whether or not that would be more performant for
-        // the majority of use cases. Therefore we will write GPU data every frame (for now).
         let _ = self.index_buffer.resize(device, count.indices);
         let _ = self.solid.vertices.resize(device, count.solid_vertices);
         let _ = self
@@ -399,10 +418,55 @@ impl Layer {
         }
 
         let mut solid_vertex_offset = 0;
-        let mut solid_uniform_offset = 0;
         let mut gradient_vertex_offset = 0;
-        let mut gradient_uniform_offset = 0;
         let mut index_offset = 0;
+
+        for mesh in meshes {
+            let indices = mesh.indices();
+
+            index_offset += self.index_buffer.write(
+                device,
+                encoder,
+                belt,
+                index_offset,
+                indices,
+            );
+
+            match mesh {
+                Mesh::Solid { buffers, .. } => {
+                    solid_vertex_offset += self.solid.vertices.write(
+                        device,
+                        encoder,
+                        belt,
+                        solid_vertex_offset,
+                        &buffers.vertices,
+                    );
+                }
+                Mesh::Gradient { buffers, .. } => {
+                    gradient_vertex_offset += self.gradient.vertices.write(
+                        device,
+                        encoder,
+                        belt,
+                        gradient_vertex_offset,
+                        &buffers.vertices,
+                    );
+                }
+            }
+        }
+
+        self.update_uniforms(device, encoder, belt, meshes, transformation);
+    }
+
+    fn update_uniforms(
+        &mut self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        belt: &mut wgpu::util::StagingBelt,
+        meshes: &[Mesh],
+        transformation: Transformation,
+    ) {
+        self.solid_uniforms.clear();
+        self.gradient_uniforms.clear();
 
         for mesh in meshes {
             let clip_bounds = mesh.clip_bounds() * transformation;
@@ -423,52 +487,30 @@ impl Layer {
                     ),
             );
 
-            let indices = mesh.indices();
+            match mesh {
+                Mesh::Solid { .. } => self.solid_uniforms.push(uniforms),
+                Mesh::Gradient { .. } => self.gradient_uniforms.push(uniforms),
+            }
+        }
 
-            index_offset += self.index_buffer.write(
+        if !self.solid_uniforms.is_empty() {
+            let _ = self.solid.uniforms.write(
                 device,
                 encoder,
                 belt,
-                index_offset,
-                indices,
+                0,
+                &self.solid_uniforms,
             );
+        }
 
-            match mesh {
-                Mesh::Solid { buffers, .. } => {
-                    solid_vertex_offset += self.solid.vertices.write(
-                        device,
-                        encoder,
-                        belt,
-                        solid_vertex_offset,
-                        &buffers.vertices,
-                    );
-
-                    solid_uniform_offset += self.solid.uniforms.write(
-                        device,
-                        encoder,
-                        belt,
-                        solid_uniform_offset,
-                        &[uniforms],
-                    );
-                }
-                Mesh::Gradient { buffers, .. } => {
-                    gradient_vertex_offset += self.gradient.vertices.write(
-                        device,
-                        encoder,
-                        belt,
-                        gradient_vertex_offset,
-                        &buffers.vertices,
-                    );
-
-                    gradient_uniform_offset += self.gradient.uniforms.write(
-                        device,
-                        encoder,
-                        belt,
-                        gradient_uniform_offset,
-                        &[uniforms],
-                    );
-                }
-            }
+        if !self.gradient_uniforms.is_empty() {
+            let _ = self.gradient.uniforms.write(
+                device,
+                encoder,
+                belt,
+                0,
+                &self.gradient_uniforms,
+            );
         }
     }
 
@@ -479,6 +521,7 @@ impl Layer {
         meshes: &[Mesh],
         bounds: Rectangle,
         transformation: Transformation,
+        state: &mut RenderState,
         render_pass: &mut wgpu::RenderPass<'a>,
     ) {
         let mut num_solids = 0;
@@ -486,7 +529,6 @@ impl Layer {
         let mut solid_offset = 0;
         let mut gradient_offset = 0;
         let mut index_offset = 0;
-        let mut last_is_solid = None;
 
         for mesh in meshes {
             let Some(clip_bounds) = bounds
@@ -506,19 +548,29 @@ impl Layer {
                 continue;
             };
 
-            render_pass.set_scissor_rect(
+            let scissor = (
                 clip_bounds.x,
                 clip_bounds.y,
                 clip_bounds.width,
                 clip_bounds.height,
             );
 
+            if state.scissor != Some(scissor) {
+                render_pass.set_scissor_rect(
+                    clip_bounds.x,
+                    clip_bounds.y,
+                    clip_bounds.width,
+                    clip_bounds.height,
+                );
+                state.scissor = Some(scissor);
+            }
+
             match mesh {
                 Mesh::Solid { buffers, .. } => {
-                    if !last_is_solid.unwrap_or(false) {
+                    if state.is_solid != Some(true) {
                         render_pass.set_pipeline(&solid.pipeline);
 
-                        last_is_solid = Some(true);
+                        state.is_solid = Some(true);
                     }
 
                     render_pass.set_bind_group(
@@ -540,10 +592,10 @@ impl Layer {
                     solid_offset += buffers.vertices.len();
                 }
                 Mesh::Gradient { buffers, .. } => {
-                    if last_is_solid.unwrap_or(true) {
+                    if state.is_solid != Some(false) {
                         render_pass.set_pipeline(&gradient.pipeline);
 
-                        last_is_solid = Some(false);
+                        state.is_solid = Some(false);
                     }
 
                     render_pass.set_bind_group(
