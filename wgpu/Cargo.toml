@@ -46,3 +46,6 @@ lyon.optional = true
 
 resvg.workspace = true
 resvg.optional = true
+
+[dev-dependencies]
+futures = { workspace = true, features = ["executor"] }

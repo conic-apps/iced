@@ -1,4 +1,5 @@
 use crate::graphics::{Antialiasing, Shell};
+use crate::group;
 use crate::primitive;
 use crate::quad;
 use crate::text;
@@ -15,6 +16,7 @@ pub struct Engine {
     pub(crate) quad_pipeline: quad::Pipeline,
     pub(crate) text_pipeline: text::Pipeline,
     pub(crate) triangle_pipeline: triangle::Pipeline,
+    pub(crate) group_pipeline: group::Pipeline,
     #[cfg(any(feature = "image", feature = "svg"))]
     pub(crate) image_pipeline: crate::image::Pipeline,
     pub(crate) primitive_storage: Arc<RwLock<primitive::Storage>>,
@@ -40,6 +42,7 @@ impl Engine {
                 format,
                 antialiasing,
             ),
+            group_pipeline: group::Pipeline::new(&device, format),
 
             #[cfg(any(feature = "image", feature = "svg"))]
             image_pipeline: {

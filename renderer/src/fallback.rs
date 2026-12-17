@@ -71,6 +71,14 @@ where
         delegate!(self, renderer, renderer.end_transformation());
     }
 
+    fn start_group(&mut self, bounds: Rectangle, group: renderer::Group) {
+        delegate!(self, renderer, renderer.start_group(bounds, group));
+    }
+
+    fn end_group(&mut self) {
+        delegate!(self, renderer, renderer.end_group());
+    }
+
     fn allocate_image(
         &mut self,
         handle: &image::Handle,

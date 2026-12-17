@@ -1,4 +1,5 @@
 //! Draw and stack layers of graphical primitives.
+use crate::core::renderer::Group;
 use crate::core::{Rectangle, Transformation};
 
 /// A layer of graphical primitives.
@@ -43,6 +44,42 @@ pub trait Layer: Default {
     fn merge(&mut self, _layer: &mut Self);
 }
 
+/// A group of layers recorded in a [`Stack`], composited as one picture with
+/// its [`Group`] effect.
+#[derive(Debug, Clone, Copy)]
+pub struct LayerGroup {
+    /// What is done to the group when it is put back onto what was drawn
+    /// before it.
+    pub effect: Group,
+    /// The bounds of the group, already transformed by the [`Transformation`]
+    /// that was current when the group was created.
+    pub bounds: Rectangle,
+    /// The group this one is nested in, if any.
+    pub parent: Option<usize>,
+}
+
+/// A plan of when the groups of a [`Stack`] open and close as its layers are
+/// walked in order.
+///
+/// A group occupies a contiguous range of layers, so it opens right before its
+/// first layer and closes once the walk leaves it.
+#[derive(Debug, Default)]
+pub struct GroupPlan {
+    /// One entry per active layer, in layer order.
+    pub steps: Vec<GroupStep>,
+    /// Groups still open after the last layer, innermost first.
+    pub trailing: Vec<usize>,
+}
+
+/// The groups that close and open right before a layer is drawn.
+#[derive(Debug, Default, Clone)]
+pub struct GroupStep {
+    /// Groups to close before this layer, innermost first.
+    pub closes: Vec<usize>,
+    /// Groups to open before this layer, outermost first.
+    pub opens: Vec<usize>,
+}
+
 /// A stack of layers used for drawing.
 #[derive(Debug)]
 pub struct Stack<T: Layer> {
@@ -51,6 +88,15 @@ pub struct Stack<T: Layer> {
     previous: Vec<usize>,
     current: usize,
     active_count: usize,
+    /// Every group recorded this frame, indexed by group id.
+    groups: Vec<LayerGroup>,
+    /// The group each layer slot belongs to, by slot index.
+    layer_groups: Vec<Option<usize>>,
+    /// The groups open while recording, innermost last.
+    active_groups: Vec<usize>,
+    /// For each group scope, whether it actually recorded a group; a group that
+    /// changes nothing is elided, and this keeps pushes and pops balanced.
+    group_recorded: Vec<bool>,
 }
 
 impl<T: Layer> Stack<T> {
@@ -62,6 +108,10 @@ impl<T: Layer> Stack<T> {
             previous: vec![],
             current: 0,
             active_count: 1,
+            groups: Vec::new(),
+            layer_groups: vec![None],
+            active_groups: Vec::new(),
+            group_recorded: Vec::new(),
         }
     }
 
@@ -88,12 +138,53 @@ impl<T: Layer> Stack<T> {
         self.current = self.active_count;
         self.active_count += 1;
 
+        let group = self.active_groups.last().copied();
         let bounds = bounds * self.transformation();
 
         if self.current == self.layers.len() {
             self.layers.push(T::with_bounds(bounds));
+            self.layer_groups.push(group);
         } else {
             self.layers[self.current].resize(bounds);
+            self.layer_groups[self.current] = group;
+        }
+    }
+
+    /// Starts a group of layers in the [`Stack`]: every layer drawn until
+    /// [`pop_group`] belongs to it, so a renderer can composite them as one
+    /// picture with the group's [`Group`] effect.
+    ///
+    /// The group clips its contents to `bounds`, like [`push_clip`].
+    ///
+    /// [`pop_group`]: Self::pop_group
+    /// [`push_clip`]: Self::push_clip
+    pub fn push_group(&mut self, effect: Group, bounds: Rectangle) {
+        if effect.is_noop() {
+            self.group_recorded.push(false);
+            return;
+        }
+
+        let parent = self.active_groups.last().copied();
+        let id = self.groups.len();
+
+        self.groups.push(LayerGroup {
+            effect,
+            bounds: bounds * self.transformation(),
+            parent,
+        });
+
+        // The group has to be active before the clip, so that the layer the
+        // clip creates belongs to it.
+        self.active_groups.push(id);
+        self.push_clip(bounds);
+        self.group_recorded.push(true);
+    }
+
+    /// Ends the current group of layers, if it recorded one.
+    pub fn pop_group(&mut self) {
+        if self.group_recorded.pop() == Some(true) {
+            self.pop_clip();
+            let _ = self.active_groups.pop();
         }
     }
 
@@ -167,8 +258,13 @@ impl<T: Layer> Stack<T> {
                 }
 
                 // Candidate can be merged if primitive sublayers do not overlap with
-                // previous targets and the clipping bounds match
-                if end > target_start || candidate.bounds() != target.bounds() {
+                // previous targets, the clipping bounds match and both layers
+                // belong to the same group
+                if end > target_start
+                    || candidate.bounds() != target.bounds()
+                    || self.layer_groups[current]
+                        != self.layer_groups[target_index]
+                {
                     break;
                 }
 
@@ -211,6 +307,74 @@ impl<T: Layer> Stack<T> {
         self.current = 0;
         self.active_count = 1;
         self.previous.clear();
+
+        self.groups.clear();
+        self.active_groups.clear();
+        self.group_recorded.clear();
+        if let Some(first) = self.layer_groups.first_mut() {
+            *first = None;
+        }
+    }
+
+    /// The groups recorded this frame, indexed by group id.
+    pub fn groups(&self) -> &[LayerGroup] {
+        &self.groups
+    }
+
+    /// Whether any group was recorded this frame.
+    pub fn has_groups(&self) -> bool {
+        !self.groups.is_empty()
+    }
+
+    /// The chain of groups a group belongs to, outermost first.
+    fn group_chain(&self, group: usize) -> Vec<usize> {
+        let mut chain = Vec::new();
+        let mut current = Some(group);
+
+        while let Some(id) = current {
+            chain.push(id);
+            current = self.groups[id].parent;
+        }
+
+        chain.reverse();
+        chain
+    }
+
+    /// Walks the active layers and says which groups open and close before each
+    /// of them.
+    pub fn group_plan(&self) -> GroupPlan {
+        let mut plan = GroupPlan::default();
+
+        if self.groups.is_empty() {
+            plan.steps
+                .resize_with(self.active_count, GroupStep::default);
+            return plan;
+        }
+
+        let mut previous: Vec<usize> = Vec::new();
+
+        for index in 0..self.active_count {
+            let chain = match self.layer_groups[index] {
+                Some(group) => self.group_chain(group),
+                None => Vec::new(),
+            };
+
+            let common = previous
+                .iter()
+                .zip(chain.iter())
+                .take_while(|(a, b)| a == b)
+                .count();
+
+            plan.steps.push(GroupStep {
+                closes: previous[common..].iter().rev().copied().collect(),
+                opens: chain[common..].to_vec(),
+            });
+
+            previous = chain;
+        }
+
+        plan.trailing = previous.iter().rev().copied().collect();
+        plan
     }
 }
 

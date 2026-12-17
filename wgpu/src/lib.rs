@@ -33,6 +33,7 @@ pub mod geometry;
 mod buffer;
 mod color;
 mod engine;
+mod group;
 mod quad;
 mod text;
 mod triangle;
@@ -76,6 +77,9 @@ use crate::graphics::{Shell, Viewport};
 pub struct Renderer {
     engine: Engine,
 
+    /// The textures groups are drawn into, kept from frame to frame.
+    targets: Targets,
+
     default_font: Font,
     default_text_size: Pixels,
     layers: layer::Stack,
@@ -102,6 +106,7 @@ impl Renderer {
         default_text_size: Pixels,
     ) -> Self {
         Self {
+            targets: Targets::default(),
             default_font,
             default_text_size,
             layers: layer::Stack::new(),
@@ -423,6 +428,11 @@ impl Renderer {
     ) {
         use std::mem::ManuallyDrop;
 
+        if self.layers.has_groups() {
+            self.render_with_groups(encoder, frame, clear_color, viewport);
+            return;
+        }
+
         let mut render_pass = ManuallyDrop::new(encoder.begin_render_pass(
             &wgpu::RenderPassDescriptor {
                 label: Some("iced_wgpu render pass"),
@@ -670,6 +680,701 @@ impl Renderer {
     }
 }
 
+/// A texture groups are drawn into, kept from frame to frame.
+#[derive(Debug, Default)]
+struct Targets {
+    size: Size<u32>,
+    scene: Option<(wgpu::Texture, wgpu::TextureView)>,
+    depths: Vec<(wgpu::Texture, wgpu::TextureView)>,
+    blur: Option<BlurTargets>,
+}
+
+#[derive(Debug)]
+struct BlurTargets {
+    size: Size<u32>,
+    a: (wgpu::Texture, wgpu::TextureView),
+    b: (wgpu::Texture, wgpu::TextureView),
+}
+
+impl Targets {
+    fn ensure(
+        &mut self,
+        device: &wgpu::Device,
+        format: wgpu::TextureFormat,
+        size: Size<u32>,
+        depths: usize,
+        scene: bool,
+    ) {
+        if self.size != size {
+            *self = Self::default();
+            self.size = size;
+        }
+
+        if scene && self.scene.is_none() {
+            self.scene = Some(create_target(device, format, size, "scene"));
+        }
+
+        while self.depths.len() < depths {
+            let depth = self.depths.len();
+            self.depths.push(create_target(
+                device,
+                format,
+                size,
+                &format!("group.{depth}"),
+            ));
+        }
+    }
+
+    /// Two textures at least `region` in size, to capture a backdrop into and
+    /// to blur it between.
+    fn blur_textures(
+        &mut self,
+        device: &wgpu::Device,
+        format: wgpu::TextureFormat,
+        region: Size<u32>,
+    ) -> (wgpu::TextureView, wgpu::TextureView, Size<u32>) {
+        let reusable = self.blur.as_ref().is_some_and(|blur| {
+            blur.size.width >= region.width && blur.size.height >= region.height
+        });
+
+        if !reusable {
+            self.blur = Some(BlurTargets {
+                size: region,
+                a: create_target(device, format, region, "group.blur.a"),
+                b: create_target(device, format, region, "group.blur.b"),
+            });
+        }
+
+        let blur = self.blur.as_ref().expect("blur textures are created");
+
+        (blur.a.1.clone(), blur.b.1.clone(), blur.size)
+    }
+}
+
+fn create_target(
+    device: &wgpu::Device,
+    format: wgpu::TextureFormat,
+    size: Size<u32>,
+    name: &str,
+) -> (wgpu::Texture, wgpu::TextureView) {
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(&format!("iced_wgpu.group.{name}")),
+        size: wgpu::Extent3d {
+            width: size.width.max(1),
+            height: size.height.max(1),
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+            | wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+    });
+
+    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+
+    (texture, view)
+}
+
+fn clear_load(clear_color: Option<Color>) -> wgpu::LoadOp<wgpu::Color> {
+    match clear_color {
+        Some(background_color) => {
+            let [r, g, b, a] =
+                graphics::color::pack(background_color).components();
+
+            wgpu::LoadOp::Clear(wgpu::Color {
+                r: f64::from(r),
+                g: f64::from(g),
+                b: f64::from(b),
+                a: f64::from(a),
+            })
+        }
+        None => wgpu::LoadOp::Load,
+    }
+}
+
+/// How much smaller than the frame a backdrop is captured at, so that the blur
+/// stays between one and two texels of sigma.
+fn blur_downscale(sigma: f32) -> u32 {
+    if sigma <= 3.0 {
+        1
+    } else if sigma <= 6.0 {
+        2
+    } else if sigma <= 12.0 {
+        4
+    } else {
+        8
+    }
+}
+
+fn radii(radius: core::border::Radius, scale_factor: f32) -> [f32; 4] {
+    let radius: [f32; 4] = radius.into();
+
+    [
+        radius[0] * scale_factor,
+        radius[1] * scale_factor,
+        radius[2] * scale_factor,
+        radius[3] * scale_factor,
+    ]
+}
+
+/// A group being recorded as the layers are walked.
+struct Open {
+    depth: usize,
+    effect: renderer::Group,
+    /// The group's bounds, in physical pixels.
+    bounds: Rectangle,
+    scissor: Option<Rectangle<u32>>,
+    cleared: bool,
+}
+
+fn begin_render_pass<'a>(
+    encoder: &'a mut wgpu::CommandEncoder,
+    view: &'a wgpu::TextureView,
+    load: wgpu::LoadOp<wgpu::Color>,
+) -> wgpu::RenderPass<'a> {
+    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("iced_wgpu.group.layer"),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load,
+                store: wgpu::StoreOp::Store,
+            },
+        })],
+        depth_stencil_attachment: None,
+        timestamp_writes: None,
+        occlusion_query_set: None,
+    })
+}
+
+impl Renderer {
+    /// Renders the layers while compositing groups into textures of their own,
+    /// and, when some group blurs its backdrop, rendering the frame into a
+    /// texture too so that what was drawn below a group can be read back.
+    fn render_with_groups(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        frame: &wgpu::TextureView,
+        clear_color: Option<Color>,
+        viewport: &Viewport,
+    ) {
+        use std::mem::ManuallyDrop;
+
+        let scale_factor = viewport.scale_factor();
+        let physical_size = viewport.physical_size();
+        let physical_bounds =
+            Rectangle::<f32>::from(Rectangle::with_size(physical_size));
+        let full_scissor = Rectangle {
+            x: 0,
+            y: 0,
+            width: physical_size.width,
+            height: physical_size.height,
+        };
+        let scale = Transformation::scale(scale_factor);
+
+        let plan = self.layers.group_plan();
+        let groups = self.layers.groups().to_vec();
+        let layers = self.layers.as_slice();
+        let max_depth = groups
+            .iter()
+            .map(|group| {
+                let mut depth = 1;
+                let mut parent = group.parent;
+
+                while let Some(id) = parent {
+                    depth += 1;
+                    parent = groups[id].parent;
+                }
+
+                depth
+            })
+            .max()
+            .unwrap_or(1);
+        let has_backdrop =
+            groups.iter().any(|group| group.effect.backdrop_blur > 0.0);
+
+        let mut targets = std::mem::take(&mut self.targets);
+
+        targets.ensure(
+            &self.engine.device,
+            self.engine.format,
+            physical_size,
+            max_depth,
+            has_backdrop,
+        );
+
+        // Every view a render pass draws into is cloned into this list up
+        // front, so that no pass borrows anything that has to move while it is
+        // open. The frame (or the scene texture) comes first, then one texture
+        // per nesting depth.
+        let base = if has_backdrop {
+            targets
+                .scene
+                .as_ref()
+                .expect("the scene target is created")
+                .1
+                .clone()
+        } else {
+            frame.clone()
+        };
+        let views: Vec<wgpu::TextureView> = std::iter::once(base.clone())
+            .chain(targets.depths.iter().map(|(_, view)| view.clone()))
+            .collect();
+
+        let mut stack: Vec<Open> = Vec::new();
+        let mut pass_view = 0;
+        let mut render_pass = ManuallyDrop::new(begin_render_pass(
+            encoder,
+            &views[pass_view],
+            clear_load(clear_color),
+        ));
+
+        let mut quad_layer = 0;
+        let mut mesh_layer = 0;
+        let mut text_layer = 0;
+
+        #[cfg(any(feature = "svg", feature = "image"))]
+        let mut image_layer = 0;
+
+        for index in 0..=layers.len() {
+            let (closes, opens, layer) = if index < layers.len() {
+                let step = &plan.steps[index];
+                (&step.closes[..], &step.opens[..], Some(&layers[index]))
+            } else {
+                (&plan.trailing[..], &[][..], None)
+            };
+
+            if !closes.is_empty() {
+                let _ = ManuallyDrop::into_inner(render_pass);
+
+                for _ in closes {
+                    let open = stack.pop().expect("groups are balanced");
+
+                    if let Some(scissor) = open.scissor {
+                        let parent = match stack.last() {
+                            Some(parent) => parent.depth + 1,
+                            None => 0,
+                        };
+
+                        self.composite_group(
+                            encoder,
+                            &mut targets,
+                            &views,
+                            parent,
+                            physical_size,
+                            physical_bounds,
+                            &open,
+                            scissor,
+                            scale_factor,
+                        );
+                    }
+                }
+
+                // Reopen a pass on whatever target is current now, clearing a
+                // group's texture on its first use.
+                let (view, load) = match stack.last_mut() {
+                    Some(top) => {
+                        let load = if top.cleared {
+                            wgpu::LoadOp::Load
+                        } else {
+                            top.cleared = true;
+                            wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
+                        };
+
+                        (top.depth + 1, load)
+                    }
+                    None => (0, wgpu::LoadOp::Load),
+                };
+
+                pass_view = view;
+                render_pass = ManuallyDrop::new(begin_render_pass(
+                    encoder,
+                    &views[view],
+                    load,
+                ));
+            }
+
+            for &group in opens {
+                let depth = stack.len();
+                let bounds = groups[group].bounds * scale_factor;
+                let scissor = bounds
+                    .intersection(&physical_bounds)
+                    .and_then(Rectangle::snap)
+                    .filter(|rect| rect.width > 0 && rect.height > 0);
+
+                stack.push(Open {
+                    depth,
+                    effect: groups[group].effect,
+                    bounds,
+                    scissor,
+                    cleared: false,
+                });
+            }
+
+            let Some(layer) = layer else {
+                continue;
+            };
+
+            let Some(layer_bounds) =
+                physical_bounds.intersection(&(layer.bounds * scale_factor))
+            else {
+                continue;
+            };
+
+            let Some(scissor_rect) = layer_bounds.snap() else {
+                continue;
+            };
+
+            let target = match stack.last() {
+                Some(top) => top.depth + 1,
+                None => 0,
+            };
+
+            if target != pass_view {
+                let _ = ManuallyDrop::into_inner(render_pass);
+
+                let load = match stack.last_mut() {
+                    Some(top) if !top.cleared => {
+                        top.cleared = true;
+                        wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
+                    }
+                    _ => wgpu::LoadOp::Load,
+                };
+
+                pass_view = target;
+                render_pass = ManuallyDrop::new(begin_render_pass(
+                    encoder,
+                    &views[target],
+                    load,
+                ));
+            }
+
+            let target_view = &views[target];
+
+            if !layer.quads.is_empty() {
+                let render_span = debug::render(debug::Primitive::Quad);
+                self.quad.render(
+                    &self.engine.quad_pipeline,
+                    quad_layer,
+                    scissor_rect,
+                    &layer.quads,
+                    &mut render_pass,
+                );
+                render_span.finish();
+
+                quad_layer += 1;
+            }
+
+            if !layer.triangles.is_empty() {
+                let _ = ManuallyDrop::into_inner(render_pass);
+
+                let render_span = debug::render(debug::Primitive::Triangle);
+                mesh_layer += self.triangle.render(
+                    &self.engine.triangle_pipeline,
+                    encoder,
+                    target_view,
+                    mesh_layer,
+                    &layer.triangles,
+                    layer_bounds,
+                    scale,
+                );
+                render_span.finish();
+
+                render_pass = ManuallyDrop::new(begin_render_pass(
+                    encoder,
+                    target_view,
+                    wgpu::LoadOp::Load,
+                ));
+            }
+
+            if !layer.primitives.is_empty() {
+                let render_span = debug::render(debug::Primitive::Shader);
+
+                let primitive_storage = self
+                    .engine
+                    .primitive_storage
+                    .read()
+                    .expect("Read primitive storage");
+
+                let mut need_render = Vec::new();
+
+                for instance in &layer.primitives {
+                    let bounds = instance.bounds * scale;
+
+                    if let Some(clip_bounds) = (instance.bounds * scale)
+                        .intersection(&layer_bounds)
+                        .and_then(Rectangle::snap)
+                    {
+                        render_pass.set_viewport(
+                            bounds.x,
+                            bounds.y,
+                            bounds.width,
+                            bounds.height,
+                            0.0,
+                            1.0,
+                        );
+
+                        render_pass.set_scissor_rect(
+                            clip_bounds.x,
+                            clip_bounds.y,
+                            clip_bounds.width,
+                            clip_bounds.height,
+                        );
+
+                        let drawn = instance
+                            .primitive
+                            .draw(&primitive_storage, &mut render_pass);
+
+                        if !drawn {
+                            need_render.push((instance, clip_bounds));
+                        }
+                    }
+                }
+
+                render_pass.set_viewport(
+                    0.0,
+                    0.0,
+                    viewport.physical_width() as f32,
+                    viewport.physical_height() as f32,
+                    0.0,
+                    1.0,
+                );
+
+                render_pass.set_scissor_rect(
+                    0,
+                    0,
+                    viewport.physical_width(),
+                    viewport.physical_height(),
+                );
+
+                if !need_render.is_empty() {
+                    let _ = ManuallyDrop::into_inner(render_pass);
+
+                    for (instance, clip_bounds) in need_render {
+                        instance.primitive.render(
+                            &primitive_storage,
+                            encoder,
+                            target_view,
+                            &clip_bounds,
+                        );
+                    }
+
+                    render_pass = ManuallyDrop::new(begin_render_pass(
+                        encoder,
+                        target_view,
+                        wgpu::LoadOp::Load,
+                    ));
+                }
+
+                render_span.finish();
+            }
+
+            #[cfg(any(feature = "svg", feature = "image"))]
+            if !layer.images.is_empty() {
+                let render_span = debug::render(debug::Primitive::Image);
+                self.image.render(
+                    &self.engine.image_pipeline,
+                    image_layer,
+                    scissor_rect,
+                    &mut render_pass,
+                );
+                render_span.finish();
+
+                image_layer += 1;
+            }
+
+            if !layer.text.is_empty() {
+                let render_span = debug::render(debug::Primitive::Text);
+                text_layer += self.text.render(
+                    &self.engine.text_pipeline,
+                    &self.text_viewport,
+                    text_layer,
+                    &layer.text,
+                    scissor_rect,
+                    &mut render_pass,
+                );
+                render_span.finish();
+            }
+        }
+
+        let _ = ManuallyDrop::into_inner(render_pass);
+
+        // What was captured for blurring and compositing is in the scene
+        // texture, not on screen yet.
+        if has_backdrop {
+            let full = Rectangle {
+                x: 0.0,
+                y: 0.0,
+                width: physical_size.width as f32,
+                height: physical_size.height as f32,
+            };
+
+            self.engine.group_pipeline.composite(
+                &self.engine.device,
+                encoder,
+                frame,
+                wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                &[group::Draw {
+                    source: &views[0],
+                    rect: full,
+                    source_rect: full,
+                    radii: [0.0; 4],
+                    opacity: 1.0,
+                    over_source: false,
+                    scissor: full_scissor,
+                }],
+            );
+        }
+
+        self.targets = targets;
+    }
+
+    /// Puts a closed group back onto its parent, blurring its backdrop first if
+    /// it has one.
+    #[allow(clippy::too_many_arguments)]
+    fn composite_group(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        targets: &mut Targets,
+        views: &[wgpu::TextureView],
+        parent: usize,
+        physical_size: Size<u32>,
+        physical_bounds: Rectangle,
+        open: &Open,
+        scissor: Rectangle<u32>,
+        scale_factor: f32,
+    ) {
+        if open.effect.opacity <= 0.0 {
+            return;
+        }
+
+        let content = &views[open.depth + 1];
+        let parent = &views[parent];
+        let corner_radii = radii(open.effect.border_radius, scale_factor);
+        let full = Rectangle {
+            x: 0.0,
+            y: 0.0,
+            width: physical_size.width as f32,
+            height: physical_size.height as f32,
+        };
+
+        let pipeline = &self.engine.group_pipeline;
+        let device = &self.engine.device;
+
+        if open.effect.backdrop_blur > 0.0 {
+            let sigma = open.effect.backdrop_blur * scale_factor;
+
+            // Capture a little beyond the group, so that the blur reads real
+            // pixels at its edges instead of clamping to the group's own.
+            let padding = 3.0 * sigma;
+            let capture = Rectangle {
+                x: open.bounds.x - padding,
+                y: open.bounds.y - padding,
+                width: open.bounds.width + padding * 2.0,
+                height: open.bounds.height + padding * 2.0,
+            };
+            let capture = capture
+                .intersection(&physical_bounds)
+                .unwrap_or(open.bounds);
+
+            let downscale = blur_downscale(sigma);
+            let region = Size::new(
+                ((capture.width / downscale as f32).ceil() as u32).max(1),
+                ((capture.height / downscale as f32).ceil() as u32).max(1),
+            );
+
+            let (a, b, frame) =
+                targets.blur_textures(device, self.engine.format, region);
+
+            let region = [region.width as f32, region.height as f32];
+            let frame = [frame.width as f32, frame.height as f32];
+            let sigma = sigma / downscale as f32;
+
+            pipeline.capture(
+                device,
+                encoder,
+                &a,
+                frame,
+                region,
+                &views[0],
+                capture,
+                [physical_size.width as f32, physical_size.height as f32],
+            );
+
+            pipeline.blur(
+                device,
+                encoder,
+                &b,
+                &a,
+                region,
+                frame,
+                [1.0, 0.0],
+                sigma,
+            );
+            pipeline.blur(
+                device,
+                encoder,
+                &a,
+                &b,
+                region,
+                frame,
+                [0.0, 1.0],
+                sigma,
+            );
+
+            pipeline.composite(
+                device,
+                encoder,
+                parent,
+                wgpu::LoadOp::Load,
+                &[
+                    group::Draw {
+                        source: &a,
+                        rect: open.bounds,
+                        source_rect: capture,
+                        radii: corner_radii,
+                        opacity: open.effect.opacity,
+                        over_source: true,
+                        scissor,
+                    },
+                    group::Draw {
+                        source: content,
+                        rect: open.bounds,
+                        source_rect: full,
+                        radii: corner_radii,
+                        opacity: open.effect.opacity,
+                        over_source: false,
+                        scissor,
+                    },
+                ],
+            );
+
+            return;
+        }
+
+        pipeline.composite(
+            device,
+            encoder,
+            parent,
+            wgpu::LoadOp::Load,
+            &[group::Draw {
+                source: content,
+                rect: open.bounds,
+                source_rect: full,
+                radii: corner_radii,
+                opacity: open.effect.opacity,
+                over_source: false,
+                scissor,
+            }],
+        );
+    }
+}
+
 impl core::Renderer for Renderer {
     fn start_layer(&mut self, bounds: Rectangle) {
         self.layers.push_clip(bounds);
@@ -698,6 +1403,14 @@ impl core::Renderer for Renderer {
 
     fn reset(&mut self, new_bounds: Rectangle) {
         self.layers.reset(new_bounds);
+    }
+
+    fn start_group(&mut self, bounds: Rectangle, group: renderer::Group) {
+        self.layers.push_group(group, bounds);
+    }
+
+    fn end_group(&mut self) {
+        self.layers.pop_group();
     }
 
     fn allocate_image(
