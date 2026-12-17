@@ -221,10 +221,13 @@ pub fn window_event(
                 }))
             }
             winit::event::MouseScrollDelta::PixelDelta(position) => {
+                let position =
+                    position.to_logical::<f32>(f64::from(scale_factor));
+
                 Some(Event::Mouse(mouse::Event::WheelScrolled {
                     delta: mouse::ScrollDelta::Pixels {
-                        x: position.x as f32,
-                        y: position.y as f32,
+                        x: position.x,
+                        y: position.y,
                     },
                 }))
             }

@@ -78,6 +78,7 @@ pub struct Scrollable<
     height: Length,
     direction: Direction,
     auto_scroll: bool,
+    wheel_step: f32,
     content: Element<'a, Message, Theme, Renderer>,
     on_scroll: Option<Box<dyn Fn(Viewport) -> Message + 'a>>,
     class: Theme::Class<'a>,
@@ -107,6 +108,7 @@ where
             height: Length::Shrink,
             direction: direction.into(),
             auto_scroll: false,
+            wheel_step: 1.0,
             content: content.into(),
             on_scroll: None,
             class: Theme::default(),
@@ -235,6 +237,12 @@ where
     /// By default, it is disabled.
     pub fn auto_scroll(mut self, auto_scroll: bool) -> Self {
         self.auto_scroll = auto_scroll;
+        self
+    }
+
+    /// Sets the multiplier applied to line-based wheel notches.
+    pub fn wheel_step(mut self, wheel_step: f32) -> Self {
+        self.wheel_step = wheel_step;
         self
     }
 
@@ -869,8 +877,7 @@ where
                                 Vector::new(y, x)
                             };
 
-                            // TODO: Configurable speed/friction (?)
-                            -movement * 60.0
+                            -movement * 60.0 * self.wheel_step
                         }
                         mouse::ScrollDelta::Pixels { x, y } => {
                             -Vector::new(x, y)
@@ -1881,24 +1888,20 @@ impl State {
     ) -> Vector {
         Vector::new(
             if let Some(horizontal) = direction.horizontal() {
-                self.offset_x
-                    .translation(
-                        bounds.width,
-                        content_bounds.width,
-                        horizontal.alignment,
-                    )
-                    .round()
+                self.offset_x.translation(
+                    bounds.width,
+                    content_bounds.width,
+                    horizontal.alignment,
+                )
             } else {
                 0.0
             },
             if let Some(vertical) = direction.vertical() {
-                self.offset_y
-                    .translation(
-                        bounds.height,
-                        content_bounds.height,
-                        vertical.alignment,
-                    )
-                    .round()
+                self.offset_y.translation(
+                    bounds.height,
+                    content_bounds.height,
+                    vertical.alignment,
+                )
             } else {
                 0.0
             },
