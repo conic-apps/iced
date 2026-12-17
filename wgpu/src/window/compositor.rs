@@ -15,6 +15,9 @@ pub struct Compositor {
     alpha_mode: wgpu::CompositeAlphaMode,
     engine: Engine,
     settings: Settings,
+    /// How many frames may be queued for presentation; raised while the window is
+    /// being resized, where a transaction-bound drawable is not returned as soon.
+    maximum_frame_latency: u32,
 }
 
 /// A compositor error.
@@ -193,6 +196,7 @@ impl Compositor {
                         alpha_mode,
                         engine,
                         settings,
+                        maximum_frame_latency: 1,
                     });
                 }
                 Err(error) => {
@@ -333,7 +337,7 @@ impl graphics::Compositor for Compositor {
                 height,
                 alpha_mode: self.alpha_mode,
                 view_formats: vec![],
-                desired_maximum_frame_latency: 1,
+                desired_maximum_frame_latency: self.maximum_frame_latency,
             },
         );
     }
@@ -364,6 +368,14 @@ impl graphics::Compositor for Compositor {
                     (*raw).present_with_transaction = resizing;
                 }
             }
+
+            // A transaction-bound drawable is handed back to the layer only when
+            // the transaction commits, so a queue of one frame stalls the next
+            // acquisition for as long as the resize runs: hold one more frame
+            // while the window is being dragged, and drop back afterwards.
+            // (egui's `presentsWithTransaction` hangs with a frame latency of 1
+            // — emilk/egui#8043 — and this is the same fix's condition.)
+            self.maximum_frame_latency = if resizing { 2 } else { 1 };
 
             // The flag is read when the surface is configured, which is what puts
             // it on the Metal layer; `present` reads it again for every acquired

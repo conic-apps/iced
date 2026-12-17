@@ -1112,11 +1112,14 @@ async fn run_instance<P>(
                             );
 
                             // A drag of a window edge is a run of `Resized`
-                            // events with the redraws of the same drag in between;
-                            // the first event of another kind ends it.
+                            // events, with the redraws of the same drag in between
+                            // and a `Moved` for every step that also moves the
+                            // origin (the left and top edges); the first event of
+                            // another kind ends it.
                             let resizing = matches!(
                                 window_event,
                                 winit::event::WindowEvent::Resized(_)
+                                    | winit::event::WindowEvent::Moved(_)
                             );
 
                             if resizing != window.resizing {

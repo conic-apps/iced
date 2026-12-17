@@ -67,15 +67,28 @@ direction.
 
 `iced_graphics::compositor::Compositor::set_resizing` (default: do nothing) lets
 the event loop bracket such a drag: `iced_winit` reports each
-`WindowEvent::Resized` as `true` and the first event of another kind as `false`.
-On macOS `iced_wgpu` answers by setting `present_with_transaction` on the
-`wgpu::hal::metal::Surface` and reconfiguring the surface, which is what pushes
-the flag onto the Metal layer. With the flag on, `wgpu-hal` commits the frame
-with `wait_until_scheduled` and `drawable.present` instead of
-`present_drawable`, so the frame lands in the same Core Animation transaction as
-the resize and the stretched frame is never shown. `egui-wgpu` and `masonry_winit`
-do the same; see `emilk/egui#7641` and `linebender/xilem#1551`.
+`WindowEvent::Resized` — and each `WindowEvent::Moved`, which a drag of the left
+or top edge emits for every step that also moves the window origin — as `true`,
+and the first event of another kind as `false`. On macOS `iced_wgpu` answers by
+setting `present_with_transaction` on the `wgpu::hal::metal::Surface` and
+reconfiguring the surface, which is what pushes the flag onto the Metal layer.
+With the flag on, `wgpu-hal` commits the frame with `wait_until_scheduled` and
+`drawable.present` instead of `present_drawable`, so the frame lands in the same
+Core Animation transaction as the resize and the stretched frame is never shown.
+`egui-wgpu` and `masonry_winit` do the same; see `emilk/egui#7641`,
+`linebender/xilem#1551` and `linebender/xilem#1798`.
 
-Only the flags that presentation depends on are touched, and only while the drag
-is in progress: `wait_until_scheduled` blocks the main thread, and every toggle
-reconfigures the surface.
+Two things have to be right for that to stay smooth, both of which went wrong in
+the first version of this patch:
+
+- The drag has to be bracketed once, not per event. Every toggle reconfigures
+  the surface, and `Moved` arriving between the `Resized` events of a drag used
+  to end the bracket on every step, turning a drag into a reconfigure per step
+  and freezing the window. `Moved` belongs to the drag.
+- `desired_maximum_frame_latency` has to be 2 while the bracket is open, not 1.
+  A transaction-bound drawable goes back to the layer only when the transaction
+  commits, so with a frame latency of 1 the next acquire can wait on it for a
+  long time — the hangs `emilk/egui#8043` traced to `presentsWithTransaction`
+  with a frame latency of 1 (and the reason `emilk/egui#8203` turns the flag off
+  altogether at 1). `iced_wgpu` queues one frame by default; the compositor
+  raises it to two while the drag lasts and drops back when it ends.
