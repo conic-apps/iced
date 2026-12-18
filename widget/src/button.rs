@@ -239,28 +239,20 @@ where
         renderer: &Renderer,
         limits: &layout::Limits,
     ) -> layout::Node {
-        layout::padded(
+        layout::positioned(
             limits,
             self.width,
             self.height,
             self.padding,
             |limits| {
-                let content = self.content.as_widget_mut().layout(
+                self.content.as_widget_mut().layout(
                     &mut tree.children[0],
                     renderer,
                     &limits.loose(),
-                );
-                let size =
-                    limits.resolve(Length::Fill, Length::Fill, content.size());
-
-                layout::Node::with_children(
-                    size,
-                    vec![content.align(
-                        Alignment::Center,
-                        Alignment::Center,
-                        size,
-                    )],
                 )
+            },
+            |content, size| {
+                content.align(Alignment::Center, Alignment::Center, size)
             },
         )
     }
