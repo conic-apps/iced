@@ -17,20 +17,25 @@ mod responsive;
 mod stack;
 mod themer;
 
+pub mod animate;
 pub mod button;
 pub mod checkbox;
 pub mod combo_box;
 pub mod container;
+pub mod deadline;
+pub mod faded;
 pub mod float;
 pub mod grid;
 pub mod keyed;
 pub mod overlay;
 pub mod pane_grid;
 pub mod pick_list;
+pub mod position;
 pub mod progress_bar;
 pub mod radio;
 pub mod row;
 pub mod rule;
+pub mod scaled;
 pub mod scrollable;
 pub mod sensor;
 pub mod slider;
@@ -54,6 +59,8 @@ mod lazy;
 pub use crate::lazy::helpers::*;
 
 #[doc(no_inline)]
+pub use animate::Animate;
+#[doc(no_inline)]
 pub use button::Button;
 #[doc(no_inline)]
 pub use checkbox::Checkbox;
@@ -63,6 +70,10 @@ pub use column::Column;
 pub use combo_box::ComboBox;
 #[doc(no_inline)]
 pub use container::Container;
+#[doc(no_inline)]
+pub use deadline::Deadline;
+#[doc(no_inline)]
+pub use faded::Faded;
 #[doc(no_inline)]
 pub use float::Float;
 #[doc(no_inline)]
@@ -76,6 +87,8 @@ pub use pick_list::PickList;
 #[doc(no_inline)]
 pub use pin::Pin;
 #[doc(no_inline)]
+pub use position::Position;
+#[doc(no_inline)]
 pub use progress_bar::ProgressBar;
 #[doc(no_inline)]
 pub use radio::Radio;
@@ -85,6 +98,8 @@ pub use responsive::Responsive;
 pub use row::Row;
 #[doc(no_inline)]
 pub use rule::Rule;
+#[doc(no_inline)]
+pub use scaled::Scaled;
 #[doc(no_inline)]
 pub use scrollable::Scrollable;
 #[doc(no_inline)]

@@ -27,8 +27,8 @@ use crate::core::widget::Operation;
 use crate::core::widget::tree::{self, Tree};
 use crate::core::window;
 use crate::core::{
-    Background, Clipboard, Color, Element, Event, Layout, Length, Padding,
-    Rectangle, Shadow, Shell, Size, Theme, Vector, Widget,
+    Alignment, Background, Clipboard, Color, Element, Event, Layout, Length,
+    Padding, Rectangle, Shadow, Shell, Size, Theme, Vector, Widget,
 };
 
 /// A generic widget that produces a message when pressed.
@@ -245,10 +245,21 @@ where
             self.height,
             self.padding,
             |limits| {
-                self.content.as_widget_mut().layout(
+                let content = self.content.as_widget_mut().layout(
                     &mut tree.children[0],
                     renderer,
-                    limits,
+                    &limits.loose(),
+                );
+                let size =
+                    limits.resolve(Length::Fill, Length::Fill, content.size());
+
+                layout::Node::with_children(
+                    size,
+                    vec![content.align(
+                        Alignment::Center,
+                        Alignment::Center,
+                        size,
+                    )],
                 )
             },
         )
@@ -414,18 +425,12 @@ where
     fn mouse_interaction(
         &self,
         _tree: &Tree,
-        layout: Layout<'_>,
-        cursor: mouse::Cursor,
+        _layout: Layout<'_>,
+        _cursor: mouse::Cursor,
         _viewport: &Rectangle,
         _renderer: &Renderer,
     ) -> mouse::Interaction {
-        let is_mouse_over = cursor.is_over(layout.bounds());
-
-        if is_mouse_over && self.on_press.is_some() {
-            mouse::Interaction::Pointer
-        } else {
-            mouse::Interaction::default()
-        }
+        mouse::Interaction::default()
     }
 
     fn overlay<'b>(

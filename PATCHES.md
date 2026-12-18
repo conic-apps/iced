@@ -1,8 +1,11 @@
 # Conic's patch on top of iced
 
-`master` is tag `0.14.0` of `iced-rs/iced` plus two changes: **groups**, which
-give a subtree an opacity, a rounded clip and a blurred backdrop, and
-**resize presentation on Metal**.
+`master` is tag `0.14.0` of `iced-rs/iced` plus three changes: **groups**,
+which give a subtree an opacity, a rounded clip and a blurred backdrop,
+**resize presentation on Metal**, and **the fork additions the launcher's design
+system needs**, from generic animated/opacity/transform/position/deadline
+widgets to a cubic-bezier solver and a button that reports the arrow cursor and
+centres its content.
 
 ## What the patch adds
 
@@ -16,9 +19,41 @@ give a subtree an opacity, a rounded clip and a blurred backdrop, and
   `shader/group.wgsl`, `shader/blur.wgsl`, `Renderer::render_with_groups`, and
   the textures groups are drawn into (`Targets`).
 - `iced_renderer::fallback`: forwards `start_group` / `end_group`.
+- `iced_core::animation::cubic_bezier` — solves a unit cubic Bézier curve for
+  its `y` at time fraction `x`.
+- `iced_widget::animate` (`Animate`), `deadline` (`Deadline`), `faded` (`Faded`),
+  `position` (`Position`) and `scaled` (`Scaled`): generic wrappers for animated
+  opacity/translation/scale, hover-paused deadlines, renderer-group opacity and
+  rounded clipping, offset placement, and centered scaling. All are exported at
+  the `iced_widget` root.
+- `iced_widget::button`: keeps the arrow cursor on hover and centres its
+  content inside the padded box.
 
 Renderer backends that do not implement the new methods (tiny-skia) ignore
 groups and draw their contents as if the group were not there.
+
+## Why the generic wrappers live in the fork
+
+`Animate`, `Deadline`, `Faded`, `Position` and `Scaled` contain no launcher
+tokens or design policy: their timing, opacity, transform and anchoring are
+configured by the caller, and they forward the rest of the widget protocol so
+hit-testing and focus keep working. That makes them generic iced capabilities,
+so they live in `iced_widget` and the launcher uses them directly through
+`iced::widget` instead of maintaining application-side wrappers. The
+launcher-specific compositions — reveal and slide-in overlays, text-width
+wrapping and the CSS ease motion token — stay under `app/src/graphics`.
+`cubic_bezier` lives in `iced_core::animation` so the fork's `Animate` default
+curve and the launcher's motion token share one solver.
+
+## The button cursor and centring
+
+The launcher's house rule leaves the arrow cursor over every button, and its
+buttons centre their content; iced's button switches to
+`mouse::Interaction::Pointer` on hover and parks its content at the padding
+box's top-left corner. Both are behavioural, not cosmetic, so the fork changes
+`widget/src/button.rs` directly instead of wrapping every button in the
+launcher: hover always reports `mouse::Interaction::default()`, and the layout
+resolves the inner box to fill its limits before aligning the content centre.
 
 ## Why a group, and not a per-primitive alpha
 

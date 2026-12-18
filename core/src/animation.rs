@@ -3,6 +3,35 @@ use crate::time::{Duration, Instant};
 
 pub use lilt::{Easing, FloatRepresentable as Float, Interpolable};
 
+/// Solves a unit cubic Bézier curve from `(0, 0)` to `(1, 1)` with control
+/// points `(x1, y1)` and `(x2, y2)` for its `y` at time fraction `x`.
+///
+/// The curve is parametric, so `x(t)` is inverted by bisection and `y(t)` is
+/// read off the same `t`. `x` is clamped to `[0, 1]`.
+pub fn cubic_bezier(x1: f32, y1: f32, x2: f32, y2: f32, x: f32) -> f32 {
+    let x = x.clamp(0.0, 1.0);
+    let mut low = 0.0;
+    let mut high = 1.0;
+
+    for _ in 0..24 {
+        let mid = (low + high) / 2.0;
+
+        if bezier(mid, x1, x2) < x {
+            low = mid;
+        } else {
+            high = mid;
+        }
+    }
+
+    bezier((low + high) / 2.0, y1, y2)
+}
+
+fn bezier(t: f32, p1: f32, p2: f32) -> f32 {
+    let inverse = 1.0 - t;
+
+    3.0 * inverse * inverse * t * p1 + 3.0 * inverse * t * t * p2 + t * t * t
+}
+
 /// The animation of some particular state.
 ///
 /// It tracks state changes and allows projecting interpolated values
