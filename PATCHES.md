@@ -1,6 +1,6 @@
 # Conic's patch on top of iced
 
-`master` is tag `0.14.0` of `iced-rs/iced` plus three changes: **groups**,
+`master` is tag `0.14.0` of `iced-rs/iced` plus Conic's patches: **groups**,
 which give a subtree an opacity, a rounded clip and a blurred backdrop,
 **resize presentation on Metal**, and **the fork additions the launcher's design
 system needs**, from generic animated/opacity/transform/position/deadline

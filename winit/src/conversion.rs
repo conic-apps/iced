@@ -1,7 +1,6 @@
-//! Convert [`winit`] types into [`iced_runtime`] types, and viceversa.
+//! Convert [`winit`] types into `iced_runtime` types, and viceversa.
 //!
 //! [`winit`]: https://github.com/rust-windowing/winit
-//! [`iced_runtime`]: https://github.com/iced-rs/iced/tree/0.14/runtime
 use crate::core::input_method;
 use crate::core::keyboard;
 use crate::core::mouse;
@@ -548,10 +547,9 @@ pub fn mouse_interaction(
     Some(icon)
 }
 
-/// Converts a `MouseButton` from [`winit`] to an [`iced`] mouse button.
+/// Converts a `MouseButton` from [`winit`] to an `iced` mouse button.
 ///
 /// [`winit`]: https://github.com/rust-windowing/winit
-/// [`iced`]: https://github.com/iced-rs/iced/tree/0.12
 pub fn mouse_button(mouse_button: winit::event::MouseButton) -> mouse::Button {
     match mouse_button {
         winit::event::MouseButton::Left => mouse::Button::Left,
@@ -563,11 +561,10 @@ pub fn mouse_button(mouse_button: winit::event::MouseButton) -> mouse::Button {
     }
 }
 
-/// Converts some `ModifiersState` from [`winit`] to an [`iced`] modifiers
+/// Converts some `ModifiersState` from [`winit`] to an `iced` modifiers
 /// state.
 ///
 /// [`winit`]: https://github.com/rust-windowing/winit
-/// [`iced`]: https://github.com/iced-rs/iced/tree/0.12
 pub fn modifiers(
     modifiers: winit::keyboard::ModifiersState,
 ) -> keyboard::Modifiers {
@@ -591,10 +588,9 @@ pub fn cursor_position(
     Point::new(logical_position.x, logical_position.y)
 }
 
-/// Converts a `Touch` from [`winit`] to an [`iced`] touch event.
+/// Converts a `Touch` from [`winit`] to an `iced` touch event.
 ///
 /// [`winit`]: https://github.com/rust-windowing/winit
-/// [`iced`]: https://github.com/iced-rs/iced/tree/0.12
 pub fn touch_event(
     touch: winit::event::Touch,
     scale_factor: f32,
@@ -623,10 +619,9 @@ pub fn touch_event(
     }
 }
 
-/// Converts a `Key` from [`winit`] to an [`iced`] key.
+/// Converts a `Key` from [`winit`] to an `iced` key.
 ///
 /// [`winit`]: https://github.com/rust-windowing/winit
-/// [`iced`]: https://github.com/iced-rs/iced/tree/0.12
 pub fn key(key: winit::keyboard::Key) -> keyboard::Key {
     use keyboard::key::Named;
     use winit::keyboard::NamedKey;
@@ -952,10 +947,9 @@ pub fn key(key: winit::keyboard::Key) -> keyboard::Key {
     }
 }
 
-/// Converts a `PhysicalKey` from [`winit`] to an [`iced`] physical key.
+/// Converts a `PhysicalKey` from [`winit`] to an `iced` physical key.
 ///
 /// [`winit`]: https://github.com/rust-windowing/winit
-/// [`iced`]: https://github.com/iced-rs/iced/tree/0.12
 pub fn physical_key(
     physical_key: winit::keyboard::PhysicalKey,
 ) -> keyboard::key::Physical {
@@ -971,10 +965,9 @@ pub fn physical_key(
     }
 }
 
-/// Converts a `KeyCode` from [`winit`] to an [`iced`] key code.
+/// Converts a `KeyCode` from [`winit`] to an `iced` key code.
 ///
 /// [`winit`]: https://github.com/rust-windowing/winit
-/// [`iced`]: https://github.com/iced-rs/iced/tree/0.12
 pub fn key_code(
     key_code: winit::keyboard::KeyCode,
 ) -> Option<keyboard::key::Code> {
@@ -1181,10 +1174,9 @@ pub fn key_code(
     })
 }
 
-/// Converts a `NativeKeyCode` from [`winit`] to an [`iced`] native key code.
+/// Converts a `NativeKeyCode` from [`winit`] to an `iced` native key code.
 ///
 /// [`winit`]: https://github.com/rust-windowing/winit
-/// [`iced`]: https://github.com/iced-rs/iced/tree/0.12
 pub fn native_key_code(
     native_key_code: winit::keyboard::NativeKeyCode,
 ) -> keyboard::key::NativeCode {

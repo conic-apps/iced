@@ -1,9 +1,4 @@
 //! Asynchronous tasks for GUI programming, inspired by Elm.
-//!
-//! ![The foundations of the Iced ecosystem](https://github.com/iced-rs/iced/blob/0525d76ff94e828b7b21634fa94a747022001c83/docs/graphs/foundations.png?raw=true)
-#![doc(
-    html_logo_url = "https://raw.githubusercontent.com/iced-rs/iced/9ab6923e943f784985e9ef9ca28b10278297225d/docs/logo.svg"
-)]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 pub use futures;
 pub use iced_core as core;

@@ -14,14 +14,8 @@ use crate::core::{
 ///
 /// It can be updated and drawn.
 ///
-/// Iced tries to avoid dictating how to write your event loop. You are in
-/// charge of using this type in your system in any way you want.
-///
-/// # Example
-/// The [`integration`] example uses a [`UserInterface`] to integrate Iced in an
-/// existing graphical application.
-///
-/// [`integration`]: https://github.com/iced-rs/iced/tree/0.14/examples/integration
+/// This type avoids dictating how to write your event loop. You are in charge
+/// of using it in your system in any way you want.
 pub struct UserInterface<'a, Message, Theme, Renderer> {
     root: Element<'a, Message, Theme, Renderer>,
     base: layout::Node,

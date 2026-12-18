@@ -37,10 +37,9 @@ use crate::graphics::Viewport;
 use crate::graphics::compositor;
 use crate::graphics::text::{Editor, Paragraph};
 
-/// A [`tiny-skia`] graphics renderer for [`iced`].
+/// A [`tiny-skia`] graphics renderer for `iced`.
 ///
 /// [`tiny-skia`]: https://github.com/RazrFalcon/tiny-skia
-/// [`iced`]: https://github.com/iced-rs/iced
 #[derive(Debug)]
 pub struct Renderer {
     default_font: Font,

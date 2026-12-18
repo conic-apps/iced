@@ -21,19 +21,10 @@ use crate::{Clipboard, Event, Length, Rectangle, Shell, Size, Vector};
 /// If you want to build your own widgets, you will need to implement this
 /// trait.
 ///
-/// # Examples
-/// The repository has some [examples] showcasing how to implement a custom
-/// widget:
-///
-/// - [`custom_widget`], a demonstration of how to build a custom widget that
-///   draws a circle.
-/// - [`geometry`], a custom widget showcasing how to draw geometry with the
-///   `Mesh2D` primitive in [`iced_wgpu`].
-///
-/// [examples]: https://github.com/iced-rs/iced/tree/0.14/examples
-/// [`custom_widget`]: https://github.com/iced-rs/iced/tree/0.14/examples/custom_widget
-/// [`geometry`]: https://github.com/iced-rs/iced/tree/0.14/examples/geometry
-/// [`iced_wgpu`]: https://github.com/iced-rs/iced/tree/0.14/wgpu
+/// # Implementing a widget
+/// Implement this trait together with the layout, drawing and event methods it
+/// requires. The launcher's design-system widgets under `app/src/graphics/`
+/// are the local reference implementations.
 pub trait Widget<Message, Theme, Renderer>
 where
     Renderer: crate::Renderer,

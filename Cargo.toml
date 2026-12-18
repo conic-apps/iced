@@ -1,6 +1,6 @@
 [package]
 name = "iced"
-description = "A cross-platform GUI library inspired by Elm"
+description = "Conic's internal fork of iced, a cross-platform GUI library inspired by Elm"
 version.workspace = true
 edition.workspace = true
 authors.workspace = true
@@ -151,7 +151,6 @@ members = [
     "wgpu",
     "widget",
     "winit",
-    "examples/*",
 ]
 
 [workspace.package]
@@ -159,8 +158,8 @@ version = "0.14.0"
 authors = ["Héctor Ramón Jiménez <hector@hecrj.dev>"]
 edition = "2024"
 license = "MIT"
-repository = "https://github.com/iced-rs/iced"
-homepage = "https://iced.rs"
+repository = "https://github.com/conic-apps/iced"
+homepage = "https://github.com/conic-apps/iced"
 categories = ["gui"]
 keywords = ["gui", "ui", "graphics", "interface", "widgets"]
 rust-version = "1.88"

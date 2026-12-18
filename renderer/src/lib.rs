@@ -1,4 +1,4 @@
-//! The official renderer for iced.
+//! Renderer selection and fallback for `iced`.
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
 #[cfg(feature = "wgpu-bare")]
@@ -12,14 +12,10 @@ pub use iced_graphics::core;
 #[cfg(feature = "geometry")]
 pub use iced_graphics::geometry;
 
-/// The default graphics renderer for [`iced`].
-///
-/// [`iced`]: https://github.com/iced-rs/iced
+/// The default graphics renderer.
 pub type Renderer = renderer::Renderer;
 
-/// The default graphics compositor for [`iced`].
-///
-/// [`iced`]: https://github.com/iced-rs/iced
+/// The default graphics compositor.
 pub type Compositor = renderer::Compositor;
 
 #[cfg(all(feature = "wgpu-bare", feature = "tiny-skia"))]

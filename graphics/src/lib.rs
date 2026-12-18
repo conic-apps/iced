@@ -1,12 +1,4 @@
-//! A bunch of backend-agnostic types that can be leveraged to build a renderer
-//! for [`iced`].
-//!
-//! ![The native path of the Iced ecosystem](https://github.com/iced-rs/iced/blob/0525d76ff94e828b7b21634fa94a747022001c83/docs/graphs/native.png?raw=true)
-//!
-//! [`iced`]: https://github.com/iced-rs/iced
-#![doc(
-    html_logo_url = "https://raw.githubusercontent.com/iced-rs/iced/9ab6923e943f784985e9ef9ca28b10278297225d/docs/logo.svg"
-)]
+//! Backend-agnostic types for building a renderer for `iced`.
 #![cfg_attr(docsrs, feature(doc_cfg))]
 mod antialiasing;
 mod settings;

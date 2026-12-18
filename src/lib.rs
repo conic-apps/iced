@@ -1,30 +1,9 @@
-//! iced is a cross-platform GUI library focused on simplicity and type-safety.
-//! Inspired by [Elm].
+//! The `iced` fork used by the Conic launcher.
 //!
-//! [Elm]: https://elm-lang.org/
-//!
-//! # Disclaimer
-//! iced is __experimental__ software. If you expect the documentation to hold your hand
-//! as you learn the ropes, you are in for a frustrating experience.
-//!
-//! The library leverages Rust to its full extent: ownership, borrowing, lifetimes, futures,
-//! streams, first-class functions, trait bounds, closures, and more. This documentation
-//! is not meant to teach you any of these. Far from it, it will assume you have __mastered__
-//! all of them.
-//!
-//! Furthermore—just like Rust—iced is very unforgiving. It will not let you easily cut corners.
-//! The type signatures alone can be used to learn how to use most of the library.
-//! Everything is connected.
-//!
-//! Therefore, iced is easy to learn for __advanced__ Rust programmers; but plenty of patient
-//! beginners have learned it and had a good time with it. Since it leverages a lot of what
-//! Rust has to offer in a type-safe way, it can be a great way to discover Rust itself.
-//!
-//! If you don't like the sound of that, you expect to be spoonfed, or you feel frustrated
-//! and struggle to use the library; then I recommend you to wait patiently until [the book]
-//! is finished.
-//!
-//! [the book]: https://book.iced.rs
+//! This is Conic's fork of iced 0.14.0. The launcher pins it as the `framework/`
+//! submodule and consumes it from source. Every change on top of upstream is
+//! recorded in the repository's `PATCHES.md`; the launcher's own UI rules and
+//! design system live in the launcher repository.
 //!
 //! # The Pocket Guide
 //! Start by calling [`run`]:
@@ -470,9 +449,6 @@
 //!
 //! Furthermore, functor methods like [`Task::map`], [`Element::map`], and [`Subscription::map`] make composition
 //! seamless.
-#![doc(
-    html_logo_url = "https://raw.githubusercontent.com/iced-rs/iced/bdf0430880f5c29443f5f0a0ae4895866dfef4c6/docs/logo.svg"
-)]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 use iced_widget::graphics;
 use iced_widget::renderer;

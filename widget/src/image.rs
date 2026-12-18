@@ -15,7 +15,6 @@
 //!     image("ferris.png").into()
 //! }
 //! ```
-//! <img src="https://github.com/iced-rs/iced/blob/9712b319bb7a32848001b96bd84977430f14b623/examples/resources/ferris.png?raw=true" width="300">
 pub mod viewer;
 pub use viewer::Viewer;
 
@@ -54,7 +53,6 @@ pub fn viewer<Handle>(handle: Handle) -> Viewer<Handle> {
 ///     image("ferris.png").into()
 /// }
 /// ```
-/// <img src="https://github.com/iced-rs/iced/blob/9712b319bb7a32848001b96bd84977430f14b623/examples/resources/ferris.png?raw=true" width="300">
 pub struct Image<Handle = image::Handle> {
     handle: Handle,
     width: Length,

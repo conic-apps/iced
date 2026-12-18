@@ -5,9 +5,7 @@ use crate::keyboard::{Key, Location, Modifiers};
 /// A keyboard event.
 ///
 /// _**Note:** This type is largely incomplete! If you need to track
-/// additional events, feel free to [open an issue] and share your use case!_
-///
-/// [open an issue]: https://github.com/iced-rs/iced/issues
+/// additional events, extend it together with the launcher's changes._
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
     /// A keyboard key was pressed.

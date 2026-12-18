@@ -5,9 +5,7 @@ use super::Button;
 /// A mouse event.
 ///
 /// _**Note:** This type is largely incomplete! If you need to track
-/// additional events, feel free to [open an issue] and share your use case!_
-///
-/// [open an issue]: https://github.com/iced-rs/iced/issues
+/// additional events, extend it together with the launcher's changes._
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Event {
     /// The mouse cursor entered the window.

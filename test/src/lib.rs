@@ -1,7 +1,7 @@
 //! Test your `iced` applications in headless mode.
 //!
 //! # Basic Usage
-//! Let's assume we want to test [the classical counter interface].
+//! Let's assume we want to test a simple counter interface.
 //!
 //! First, we will want to create a [`Simulator`] of our interface:
 //!
@@ -81,8 +81,6 @@
 //!
 //! [`Simulator`] contains additional operations you can use to simulate more interactions—like [`tap_key`](Simulator::tap_key) or
 //! [`typewrite`](Simulator::typewrite)—and even perform [_snapshot testing_](Simulator::snapshot)!
-//!
-//! [the classical counter interface]: https://book.iced.rs/architecture.html#dissecting-an-interface
 pub use iced_futures as futures;
 pub use iced_program as program;
 pub use iced_renderer as renderer;

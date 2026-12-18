@@ -1,199 +1,59 @@
-<div align="center">
+# Conic's iced
 
-<img src="docs/logo.svg" width="140px" />
+This repository is the Conic launcher's internal fork of
+[iced](https://github.com/iced-rs/iced) 0.14.0. It is checked out as the
+`framework/` submodule of the launcher and consumed from source; it is not
+published as a crate.
 
-# Iced
+The fork stays as close to upstream as practical. Every change on top of the
+0.14.0 tag is recorded in [PATCHES.md](./PATCHES.md). The launcher's own UI
+rules, design system and migration notes live in the launcher repository under
+`app/src/`; this repository only carries the framework-level changes they need.
 
-[![Documentation](https://docs.rs/iced/badge.svg)][documentation]
-[![Crates.io](https://img.shields.io/crates/v/iced.svg)](https://crates.io/crates/iced)
-[![License](https://img.shields.io/crates/l/iced.svg)](https://github.com/iced-rs/iced/blob/master/LICENSE)
-[![Downloads](https://img.shields.io/crates/d/iced.svg)](https://crates.io/crates/iced)
-[![Test Status](https://img.shields.io/github/actions/workflow/status/iced-rs/iced/test.yml?branch=master&event=push&label=test)](https://github.com/iced-rs/iced/actions)
-[![Discourse](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fdiscourse.iced.rs%2Fsite%2Fstatistics.json&query=%24.users_count&suffix=%20users&label=discourse&color=5e7ce2)](https://discourse.iced.rs/)
-[![Discord Server](https://img.shields.io/discord/628993209984614400?label=&labelColor=6A7EC2&logo=discord&logoColor=ffffff&color=7389D8)](https://discord.gg/3xZJ65GAhd)
+## Layout
 
-A cross-platform GUI library for Rust focused on simplicity and type-safety.
-Inspired by [Elm].
+| Path | Contents |
+| --- | --- |
+| `src/` | The `iced` crate: entry points (`run`, `application`, `daemon`) and re-exports |
+| `core/` | Renderer-agnostic types: layout, input, theme, widget protocol |
+| `graphics/` | Backend-agnostic renderer types: layers, text, geometry, caching |
+| `renderer/` | Renderer selection and fallback between `wgpu` and `tiny-skia` |
+| `runtime/` | User interface, task and window-action runtime |
+| `widget/` | Built-in widgets and Conic's generic wrappers (`Animate`, `Scaled`, ...) |
+| `wgpu/` | GPU renderer, including Conic's groups, backdrop blur and Metal resize presentation |
+| `tiny_skia/` | Software renderer fallback |
+| `winit/` | `winit` shell and event loop |
+| `futures/` | Executors, streams and subscriptions |
+| `program/`, `debug/`, `devtools/`, `tester/`, `test/`, `selector/`, `highlighter/`, `beacon/` | Supporting crates used by the runtime and tooling |
 
-<a href="https://github.com/squidowl/halloy">
-  <img src="https://iced.rs/showcase/halloy.gif" width="460px">
-</a>
-<a href="https://github.com/hecrj/icebreaker">
-  <img src="https://iced.rs/showcase/icebreaker.gif" width="360px">
-</a>
+## Building and testing
 
-</div>
+Run commands from this directory:
 
-## Features
-
-* Simple, easy-to-use, batteries-included API
-* Type-safe, reactive programming model
-* [Cross-platform support] (Windows, macOS, Linux, and the Web)
-* Responsive layout
-* Built-in widgets (including [text inputs], [scrollables], and more!)
-* Custom widget support (create your own!)
-* [Debug tooling with performance metrics and time traveling]
-* First-class support for async actions (use futures!)
-* Modular ecosystem split into reusable parts:
-  * A [renderer-agnostic native runtime] enabling integration with existing systems
-  * Two built-in renderers leveraging [`wgpu`] and [`tiny-skia`]
-    * [`iced_wgpu`] supporting Vulkan, Metal and DX12
-    * [`iced_tiny_skia`] offering a software alternative as a fallback
-  * A [windowing shell]
-
-__Iced is currently experimental software.__ [Take a look at the roadmap] and
-[check out the issues].
-
-[Cross-platform support]: https://raw.githubusercontent.com/iced-rs/iced/master/docs/images/todos_desktop.jpg
-[text inputs]: https://iced.rs/examples/text_input.mp4
-[scrollables]: https://iced.rs/examples/scrollable.mp4
-[Debug tooling with performance metrics and time traveling]: https://github.com/user-attachments/assets/2e49695c-0261-4b43-ac2e-8d7da5454c4b
-[renderer-agnostic native runtime]: runtime/
-[`wgpu`]: https://github.com/gfx-rs/wgpu
-[`tiny-skia`]: https://github.com/RazrFalcon/tiny-skia
-[`iced_wgpu`]: wgpu/
-[`iced_tiny_skia`]: tiny_skia/
-[windowing shell]: winit/
-[Take a look at the roadmap]: ROADMAP.md
-[check out the issues]: https://github.com/iced-rs/iced/issues
-
-## Overview
-
-Inspired by [The Elm Architecture], Iced expects you to split user interfaces
-into four different concepts:
-
-* __State__ — the state of your application
-* __Messages__ — user interactions or meaningful events that you care
-  about
-* __View logic__ — a way to display your __state__ as widgets that
-  may produce __messages__ on user interaction
-* __Update logic__ — a way to react to __messages__ and update your
-  __state__
-
-We can build something to see how this works! Let's say we want a simple counter
-that can be incremented and decremented using two buttons.
-
-We start by modelling the __state__ of our application:
-
-```rust
-#[derive(Default)]
-struct Counter {
-    value: i32,
-}
+```bash
+cargo check --workspace
+cargo test --workspace
+cargo test -p iced_wgpu --test group
+cargo lint                                    # clippy alias from .cargo/config.toml
+cargo fmt --all -- --check
 ```
 
-Next, we need to define the possible user interactions of our counter:
-the button presses. These interactions are our __messages__:
+The launcher enables only the features it uses
+(`iced = { path = "framework", ... }` in the launcher's `Cargo.toml`), so a
+change here also has to be checked from the launcher.
 
-```rust
-#[derive(Debug, Clone, Copy)]
-pub enum Message {
-    Increment,
-    Decrement,
-}
-```
+## Making changes
 
-Now, let's show the actual counter by putting it all together in our
-__view logic__:
+- Keep the diff against upstream minimal and generic. Widgets and helpers that
+  know the launcher's tokens or design policy belong in the launcher's
+  `app/src/graphics/`, not here.
+- Record any new fork change in [PATCHES.md](./PATCHES.md): what it adds, why it
+  cannot live in the launcher, and its limits.
+- This fork carries no examples or CI workflows. Build and verify from the
+  launcher; upstream's issue tracker, chat and contribution process do not
+  apply here.
 
-```rust
-use iced::widget::{button, column, text, Column};
+## License
 
-impl Counter {
-    pub fn view(&self) -> Column<Message> {
-        // We use a column: a simple vertical layout
-        column![
-            // The increment button. We tell it to produce an
-            // `Increment` message when pressed
-            button("+").on_press(Message::Increment),
-
-            // We show the value of the counter here
-            text(self.value).size(50),
-
-            // The decrement button. We tell it to produce a
-            // `Decrement` message when pressed
-            button("-").on_press(Message::Decrement),
-        ]
-    }
-}
-```
-
-Finally, we need to be able to react to any produced __messages__ and change our
-__state__ accordingly in our __update logic__:
-
-```rust
-impl Counter {
-    // ...
-
-    pub fn update(&mut self, message: Message) {
-        match message {
-            Message::Increment => {
-                self.value += 1;
-            }
-            Message::Decrement => {
-                self.value -= 1;
-            }
-        }
-    }
-}
-```
-
-And that's everything! We just wrote a whole user interface. Let's run it:
-
-```rust
-fn main() -> iced::Result {
-    iced::run(Counter::update, Counter::view)
-}
-```
-
-Iced will automatically:
-
-  1. Take the result of our __view logic__ and layout its widgets.
-  1. Process events from our system and produce __messages__ for our
-     __update logic__.
-  1. Draw the resulting user interface.
-
-Read the [book], the [documentation], and the [examples] to learn more!
-
-## Implementation details
-
-Iced was originally born as an attempt at bringing the simplicity of [Elm] and
-[The Elm Architecture] into [Coffee], a 2D game library I am working on.
-
-The core of the library was implemented during May 2019 in [this pull request].
-[The first alpha version] was eventually released as
-[a renderer-agnostic GUI library]. The library did not provide a renderer and
-implemented the current [tour example] on top of [`ggez`], a game library.
-
-Since then, the focus has shifted towards providing a batteries-included,
-end-user-oriented GUI library, while keeping the ecosystem modular.
-
-[this pull request]: https://github.com/hecrj/coffee/pull/35
-[The first alpha version]: https://github.com/iced-rs/iced/tree/0.1.0-alpha
-[a renderer-agnostic GUI library]: https://www.reddit.com/r/rust/comments/czzjnv/iced_a_rendereragnostic_gui_library_focused_on/
-[tour example]: examples/README.md#tour
-[`ggez`]: https://github.com/ggez/ggez
-
-## Contributing / Feedback
-
-If you want to contribute, please read our [contributing guidelines] for more details.
-
-Feedback is also welcome! You can create a new topic in [our Discourse forum] or
-come chat to [our Discord server].
-
-## Sponsors
-
-The development of Iced is sponsored by the [Cryptowatch] team at [Kraken.com]
-
-[book]: https://book.iced.rs/
-[documentation]: https://docs.rs/iced/
-[examples]: https://github.com/iced-rs/iced/tree/0.14/examples#examples
-[Coffee]: https://github.com/hecrj/coffee
-[Elm]: https://elm-lang.org/
-[The Elm Architecture]: https://guide.elm-lang.org/architecture/
-[the current issues]: https://github.com/iced-rs/iced/issues
-[contributing guidelines]: https://github.com/iced-rs/iced/blob/master/CONTRIBUTING.md
-[our Discourse forum]: https://discourse.iced.rs/
-[our Discord server]: https://discord.gg/3xZJ65GAhd
-[Cryptowatch]: https://cryptowat.ch/charts
-[Kraken.com]: https://kraken.com/
+MIT, the same as upstream. See [LICENSE](./LICENSE). Upstream copyright remains
+with the iced authors.
