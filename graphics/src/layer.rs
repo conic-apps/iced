@@ -133,13 +133,25 @@ impl<T: Layer> Stack<T> {
     /// Pushes a new clipping region in the [`Stack`]; creating a new layer in the
     /// process.
     pub fn push_clip(&mut self, bounds: Rectangle) {
+        let bounds = bounds * self.transformation();
+        // A nested layer is clipped by its parent as well as its own bounds;
+        // every layer is drawn with only its own scissor rectangle, so without
+        // the intersection an inner `with_layer` would escape the outer clip.
+        let bounds = self.layers[self.current]
+            .bounds()
+            .intersection(&bounds)
+            .unwrap_or(Rectangle {
+                width: 0.0,
+                height: 0.0,
+                ..bounds
+            });
+
         self.previous.push(self.current);
 
         self.current = self.active_count;
         self.active_count += 1;
 
         let group = self.active_groups.last().copied();
-        let bounds = bounds * self.transformation();
 
         if self.current == self.layers.len() {
             self.layers.push(T::with_bounds(bounds));

@@ -15,6 +15,8 @@ centres its content.
 - `iced_graphics::layer`: `LayerGroup`, `GroupPlan`, `Stack::push_group` /
   `pop_group` / `groups` / `has_groups` / `group_plan`. A group takes a
   contiguous run of layers; `merge` never merges across group boundaries.
+  `Stack::push_clip` intersects a nested layer's bounds with its parent's, so an
+  inner `with_layer` cannot draw outside the clip around it.
 - `iced_wgpu`: `group.rs` (`Pipeline`), `shader/fullscreen.wgsl`,
   `shader/group.wgsl`, `shader/blur.wgsl`, `Renderer::render_with_groups`, and
   the textures groups are drawn into (`Targets`).
