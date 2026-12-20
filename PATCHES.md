@@ -30,6 +30,17 @@ centres its content.
   the `iced_widget` root.
 - `iced_widget::button`: keeps the arrow cursor on hover and centres its
   content inside the padded box.
+- `iced_widget::scrollable`: follows the launcher's Slint `ScrollView`:
+  line-based wheel input (`ScrollDelta::Lines`) accumulates into a target and
+  eases towards it by Lenis' frame-time-scaled lerp (`0.16` per 60Hz frame),
+  while precise deltas (`ScrollDelta::Pixels`, trackpad and momentum) move the
+  offset directly and drop a glide in flight. A wheel is always consumed over
+  the viewport, even when nothing overflows. A horizontal scrollable reads the
+  larger of the two axes so a vertical wheel turns it. Scrollbars accept
+  along-axis insets, a cross-axis inset, a hover thickness, a minimum thumb
+  length and a press scale, with 160ms hover and 120ms press animations.
+- `iced_widget::operation::scroll_to_animated`: eases a `Scrollable` towards
+  the given offset instead of jumping (the Slint `scroll-to(…, smooth)` path).
 
 Renderer backends that do not implement the new methods (tiny-skia) ignore
 groups and draw their contents as if the group were not there.

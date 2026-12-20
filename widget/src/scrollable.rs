@@ -21,8 +21,8 @@
 //! ```
 use crate::container;
 use crate::core::alignment;
+use crate::core::animation::{Animation, Easing};
 use crate::core::border::{self, Border};
-use crate::core::keyboard;
 use crate::core::layout;
 use crate::core::mouse;
 use crate::core::overlay;
@@ -41,6 +41,38 @@ use crate::core::{
 };
 
 pub use operation::scrollable::{AbsoluteOffset, RelativeOffset};
+
+/// Lenis' `lerp`: the share of the remaining distance a wheel scroll covers per
+/// 60Hz frame. The step is scaled by the real frame time.
+const DEFAULT_SCROLL_LERP: f32 = 0.16;
+
+/// The default wheel distance multiplier: a winit notch is `LineDelta * 60` and
+/// the original browser baseline is ~120px, hence 2.
+const DEFAULT_WHEEL_STEP: f32 = 2.0;
+
+/// `animate opacity` / `animate width` on the original scrollbar thumb.
+const SCROLLBAR_HOT_DURATION: Duration = Duration::from_millis(160);
+
+/// `animate transform-scale` on the original scrollbar thumb.
+const SCROLLBAR_PRESS_DURATION: Duration = Duration::from_millis(120);
+
+/// `transform-scale: 0.9` while the thumb is dragged.
+const SCROLLBAR_PRESS_SCALE: f32 = 0.1;
+
+/// The two input kinds the scroll behaviour distinguishes.
+enum ScrollSource {
+    /// A notched wheel: a distance to ease the offset towards.
+    Wheel { delta: Vector },
+    /// A trackpad or its momentum: a motion to apply directly.
+    Precise { delta: Vector },
+}
+
+/// How a scrollbar axis should be styled for the pointer's current state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ScrollAxis {
+    Vertical,
+    Horizontal,
+}
 
 /// A widget that can vertically display an infinite amount of content with a
 /// scrollbar.
@@ -79,6 +111,7 @@ pub struct Scrollable<
     direction: Direction,
     auto_scroll: bool,
     wheel_step: f32,
+    scroll_lerp: f32,
     content: Element<'a, Message, Theme, Renderer>,
     on_scroll: Option<Box<dyn Fn(Viewport) -> Message + 'a>>,
     class: Theme::Class<'a>,
@@ -108,7 +141,8 @@ where
             height: Length::Shrink,
             direction: direction.into(),
             auto_scroll: false,
-            wheel_step: 1.0,
+            wheel_step: DEFAULT_WHEEL_STEP,
+            scroll_lerp: DEFAULT_SCROLL_LERP,
             content: content.into(),
             on_scroll: None,
             class: Theme::default(),
@@ -246,6 +280,13 @@ where
         self
     }
 
+    /// Sets the per-60Hz-frame share of the remaining distance a wheel scroll
+    /// covers. `0.0` makes wheel input jump immediately.
+    pub fn scroll_lerp(mut self, scroll_lerp: f32) -> Self {
+        self.scroll_lerp = scroll_lerp.clamp(0.0, 1.0);
+        self
+    }
+
     /// Sets the style of this [`Scrollable`].
     #[must_use]
     pub fn style(mut self, style: impl Fn(&Theme, Status) -> Style + 'a) -> Self
@@ -331,8 +372,14 @@ pub struct Scrollbar {
     width: f32,
     margin: f32,
     scroller_width: f32,
+    scroller_hover_width: Option<f32>,
+    scroller_min_length: f32,
+    inset_start: f32,
+    inset_end: f32,
+    cross_inset: f32,
     alignment: Anchor,
     spacing: Option<f32>,
+    visible: bool,
 }
 
 impl Default for Scrollbar {
@@ -341,8 +388,14 @@ impl Default for Scrollbar {
             width: 10.0,
             margin: 0.0,
             scroller_width: 10.0,
+            scroller_hover_width: None,
+            scroller_min_length: 2.0,
+            inset_start: 0.0,
+            inset_end: 0.0,
+            cross_inset: 0.0,
             alignment: Anchor::Start,
             spacing: None,
+            visible: true,
         }
     }
 }
@@ -356,7 +409,10 @@ impl Scrollbar {
     /// Create a [`Scrollbar`] with zero width to allow a [`Scrollable`] to scroll without a visible
     /// scroller.
     pub fn hidden() -> Self {
-        Self::default().width(0).scroller_width(0)
+        Self {
+            visible: false,
+            ..Self::default().width(0).scroller_width(0)
+        }
     }
 
     /// Sets the scrollbar width of the [`Scrollbar`] .
@@ -374,6 +430,43 @@ impl Scrollbar {
     /// Sets the scroller width of the [`Scrollbar`] .
     pub fn scroller_width(mut self, scroller_width: impl Into<Pixels>) -> Self {
         self.scroller_width = scroller_width.into().0.max(0.0);
+        self
+    }
+
+    /// Sets the scroller width while hovered or dragged.
+    pub fn scroller_hover_width(
+        mut self,
+        scroller_hover_width: impl Into<Pixels>,
+    ) -> Self {
+        self.scroller_hover_width =
+            Some(scroller_hover_width.into().0.max(0.0));
+        self
+    }
+
+    /// Sets the minimum length of the scroller along the scroll axis.
+    pub fn scroller_min_length(
+        mut self,
+        scroller_min_length: impl Into<Pixels>,
+    ) -> Self {
+        self.scroller_min_length = scroller_min_length.into().0.max(0.0);
+        self
+    }
+
+    /// Sets the inset before the rail along the scroll axis.
+    pub fn inset_start(mut self, inset: impl Into<Pixels>) -> Self {
+        self.inset_start = inset.into().0.max(0.0);
+        self
+    }
+
+    /// Sets the inset after the rail along the scroll axis.
+    pub fn inset_end(mut self, inset: impl Into<Pixels>) -> Self {
+        self.inset_end = inset.into().0.max(0.0);
+        self
+    }
+
+    /// Sets the gap between the rail and the viewport edge on the cross axis.
+    pub fn cross_inset(mut self, inset: impl Into<Pixels>) -> Self {
+        self.cross_inset = inset.into().0.max(0.0);
         self
     }
 
@@ -593,6 +686,10 @@ where
 
         let state = tree.state.downcast_mut::<State>();
         let bounds = layout.bounds();
+        let now = match event {
+            Event::Window(window::Event::RedrawRequested(now)) => *now,
+            _ => Instant::now(),
+        };
         let cursor_over_scrollable = cursor.position_over(bounds);
 
         let content = layout.children().next().unwrap();
@@ -857,52 +954,94 @@ where
                         return;
                     }
 
-                    let delta = match *delta {
+                    let source = match *delta {
                         mouse::ScrollDelta::Lines { x, y } => {
-                            let is_shift_pressed =
-                                state.keyboard_modifiers.shift();
-
-                            // macOS automatically inverts the axes when Shift is pressed
-                            let (x, y) = if cfg!(target_os = "macos")
-                                && is_shift_pressed
-                            {
-                                (y, x)
-                            } else {
-                                (x, y)
-                            };
-
-                            let movement = if !is_shift_pressed {
-                                Vector::new(x, y)
-                            } else {
-                                Vector::new(y, x)
-                            };
-
-                            -movement * 60.0 * self.wheel_step
+                            ScrollSource::Wheel {
+                                delta: Vector::new(x, y),
+                            }
                         }
                         mouse::ScrollDelta::Pixels { x, y } => {
-                            -Vector::new(x, y)
+                            ScrollSource::Precise {
+                                delta: Vector::new(x, y),
+                            }
                         }
                     };
 
-                    state.scroll(
-                        self.direction.align(delta),
-                        bounds,
-                        content_bounds,
-                    );
+                    let (delta, is_wheel) = match source {
+                        ScrollSource::Wheel { delta } => {
+                            (delta * 60.0 * self.wheel_step, true)
+                        }
+                        ScrollSource::Precise { delta } => (delta, false),
+                    };
 
-                    let has_scrolled = notify_scroll(
-                        state,
-                        &self.on_scroll,
-                        bounds,
-                        content_bounds,
-                        shell,
-                    );
+                    let aligned = match self.direction {
+                        Direction::Vertical(_) => Vector::new(0.0, -delta.y),
+                        Direction::Horizontal(_) => {
+                            let scalar = if delta.x.abs() >= delta.y.abs() {
+                                delta.x
+                            } else {
+                                delta.y
+                            };
 
-                    let in_transaction = state.last_scrolled.is_some();
+                            Vector::new(-scalar, 0.0)
+                        }
+                        Direction::Both { .. } => {
+                            Vector::new(-delta.x, -delta.y)
+                        }
+                    };
+                    let delta = self.direction.align(aligned);
 
-                    if has_scrolled || in_transaction {
+                    let overflows = match self.direction {
+                        Direction::Vertical(_) => {
+                            content_bounds.height - bounds.height > 0.5
+                        }
+                        Direction::Horizontal(_) => {
+                            content_bounds.width - bounds.width > 0.5
+                        }
+                        Direction::Both { .. } => {
+                            content_bounds.height - bounds.height > 0.5
+                                || content_bounds.width - bounds.width > 0.5
+                        }
+                    };
+
+                    if !overflows {
                         shell.capture_event();
+                        return;
                     }
+
+                    if is_wheel {
+                        state.scroll_target(
+                            self.direction,
+                            delta,
+                            bounds,
+                            content_bounds,
+                        );
+                        state.begin_smoothing(
+                            self.direction,
+                            bounds,
+                            content_bounds,
+                            now,
+                        );
+                        state.last_scrolled = Some(now);
+                        shell.request_redraw();
+                    } else {
+                        state.jump_scroll(
+                            self.direction,
+                            delta,
+                            bounds,
+                            content_bounds,
+                        );
+
+                        let _ = notify_scroll(
+                            state,
+                            &self.on_scroll,
+                            bounds,
+                            content_bounds,
+                            shell,
+                        );
+                    }
+
+                    shell.capture_event();
                 }
                 Event::Mouse(mouse::Event::ButtonPressed(
                     mouse::Button::Middle,
@@ -1003,12 +1142,29 @@ where
                         }
                     }
                 }
-                Event::Keyboard(keyboard::Event::ModifiersChanged(
-                    modifiers,
-                )) => {
-                    state.keyboard_modifiers = *modifiers;
-                }
                 Event::Window(window::Event::RedrawRequested(now)) => {
+                    let (scrolled, scrolling) = state.tick_scroll(
+                        self.scroll_lerp,
+                        self.direction,
+                        bounds,
+                        content_bounds,
+                        *now,
+                    );
+
+                    if scrolled {
+                        let _ = notify_scroll(
+                            state,
+                            &self.on_scroll,
+                            bounds,
+                            content_bounds,
+                            shell,
+                        );
+                    }
+
+                    if scrolling {
+                        shell.request_redraw();
+                    }
+
                     if let Interaction::AutoScrolling {
                         origin,
                         current,
@@ -1102,6 +1258,17 @@ where
 
         update();
 
+        let grabbed_x = state.x_scroller_grabbed_at().is_some();
+        let grabbed_y = state.y_scroller_grabbed_at().is_some();
+        let animation_changed = state.set_scrollbar_targets(
+            mouse_over_x_scrollbar,
+            mouse_over_y_scrollbar,
+            grabbed_x,
+            grabbed_y,
+            now,
+        );
+        let animating = state.tick_scrollbar_animations(now);
+
         let status = if state.scrollers_grabbed() {
             Status::Dragged {
                 is_horizontal_scrollbar_dragged: state
@@ -1132,6 +1299,8 @@ where
         }
 
         if last_offsets != (state.offset_x, state.offset_y)
+            || animation_changed
+            || animating
             || self
                 .last_status
                 .is_some_and(|last_status| last_status != status)
@@ -1187,6 +1356,52 @@ where
             }),
         );
 
+        let disabled_x = scrollbars.is_x_disabled();
+        let disabled_y = scrollbars.is_y_disabled();
+        let grabbed_x = state.x_scroller_grabbed_at().is_some();
+        let grabbed_y = state.y_scroller_grabbed_at().is_some();
+        let base_style = theme.style(
+            &self.class,
+            Status::Active {
+                is_horizontal_scrollbar_disabled: disabled_x,
+                is_vertical_scrollbar_disabled: disabled_y,
+            },
+        );
+        let y_hot_style = theme.style(
+            &self.class,
+            axis_status(
+                ScrollAxis::Vertical,
+                mouse_over_x_scrollbar,
+                mouse_over_y_scrollbar,
+                grabbed_x,
+                grabbed_y,
+                disabled_x,
+                disabled_y,
+            ),
+        );
+        let x_hot_style = theme.style(
+            &self.class,
+            axis_status(
+                ScrollAxis::Horizontal,
+                mouse_over_x_scrollbar,
+                mouse_over_y_scrollbar,
+                grabbed_x,
+                grabbed_y,
+                disabled_x,
+                disabled_y,
+            ),
+        );
+        let vertical_rail = blend_rail(
+            base_style.vertical_rail,
+            y_hot_style.vertical_rail,
+            state.hot_y.value,
+        );
+        let horizontal_rail = blend_rail(
+            base_style.horizontal_rail,
+            x_hot_style.horizontal_rail,
+            state.hot_x.value,
+        );
+
         container::draw_background(renderer, &style.container, layout.bounds());
 
         // Draw inner content
@@ -1212,47 +1427,56 @@ where
                 );
             });
 
-            let draw_scrollbar =
-                |renderer: &mut Renderer,
-                 style: Rail,
-                 scrollbar: &internals::Scrollbar| {
-                    if scrollbar.bounds.width > 0.0
-                        && scrollbar.bounds.height > 0.0
-                        && (style.background.is_some()
-                            || (style.border.color != Color::TRANSPARENT
-                                && style.border.width > 0.0))
-                    {
-                        renderer.fill_quad(
-                            renderer::Quad {
-                                bounds: scrollbar.bounds,
-                                border: style.border,
-                                ..renderer::Quad::default()
-                            },
-                            style.background.unwrap_or(Background::Color(
-                                Color::TRANSPARENT,
-                            )),
-                        );
-                    }
+            let draw_scrollbar = |renderer: &mut Renderer,
+                                  style: Rail,
+                                  scrollbar: &internals::Scrollbar,
+                                  press: f32| {
+                if scrollbar.bounds.width > 0.0
+                    && scrollbar.bounds.height > 0.0
+                    && (style.background.is_some()
+                        || (style.border.color != Color::TRANSPARENT
+                            && style.border.width > 0.0))
+                {
+                    renderer.fill_quad(
+                        renderer::Quad {
+                            bounds: scrollbar.bounds,
+                            border: style.border,
+                            ..renderer::Quad::default()
+                        },
+                        style
+                            .background
+                            .unwrap_or(Background::Color(Color::TRANSPARENT)),
+                    );
+                }
 
-                    if let Some(scroller) = scrollbar.scroller
-                        && scroller.bounds.width > 0.0
-                        && scroller.bounds.height > 0.0
-                        && (style.scroller.background
-                            != Background::Color(Color::TRANSPARENT)
-                            || (style.scroller.border.color
-                                != Color::TRANSPARENT
-                                && style.scroller.border.width > 0.0))
-                    {
-                        renderer.fill_quad(
-                            renderer::Quad {
-                                bounds: scroller.bounds,
-                                border: style.scroller.border,
-                                ..renderer::Quad::default()
-                            },
-                            style.scroller.background,
-                        );
-                    }
-                };
+                if let Some(scroller) = scrollbar.scroller
+                    && scroller.bounds.width > 0.0
+                    && scroller.bounds.height > 0.0
+                    && (style.scroller.background
+                        != Background::Color(Color::TRANSPARENT)
+                        || (style.scroller.border.color != Color::TRANSPARENT
+                            && style.scroller.border.width > 0.0))
+                {
+                    let scale =
+                        1.0 - SCROLLBAR_PRESS_SCALE * press.clamp(0.0, 1.0);
+                    let raw = scroller.bounds;
+                    let bounds = Rectangle {
+                        x: raw.x + raw.width * (1.0 - scale) / 2.0,
+                        y: raw.y + raw.height * (1.0 - scale) / 2.0,
+                        width: raw.width * scale,
+                        height: raw.height * scale,
+                    };
+
+                    renderer.fill_quad(
+                        renderer::Quad {
+                            bounds,
+                            border: style.scroller.border,
+                            ..renderer::Quad::default()
+                        },
+                        style.scroller.background,
+                    );
+                }
+            };
 
             renderer.with_layer(
                 Rectangle {
@@ -1264,16 +1488,18 @@ where
                     if let Some(scrollbar) = scrollbars.y {
                         draw_scrollbar(
                             renderer,
-                            style.vertical_rail,
+                            vertical_rail,
                             &scrollbar,
+                            state.press_y.value,
                         );
                     }
 
                     if let Some(scrollbar) = scrollbars.x {
                         draw_scrollbar(
                             renderer,
-                            style.horizontal_rail,
+                            horizontal_rail,
                             &scrollbar,
+                            state.press_x.value,
                         );
                     }
 
@@ -1642,15 +1868,24 @@ fn notify_viewport<Message>(
     true
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct State {
     offset_y: Offset,
     offset_x: Offset,
+    target_y: Offset,
+    target_x: Offset,
     interaction: Interaction,
-    keyboard_modifiers: keyboard::Modifiers,
     last_notified: Option<Viewport>,
     last_scrolled: Option<Instant>,
     is_scrollbar_visible: bool,
+    scrolling_y: bool,
+    scrolling_x: bool,
+    last_tick_y: Option<Instant>,
+    last_tick_x: Option<Instant>,
+    hot_y: Tween,
+    hot_x: Tween,
+    press_y: Tween,
+    press_x: Tween,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1666,16 +1901,59 @@ enum Interaction {
     },
 }
 
+#[derive(Debug, Clone)]
+struct Tween {
+    animation: Animation<f32>,
+    value: f32,
+    target: f32,
+}
+
+impl Tween {
+    fn new(duration: Duration) -> Self {
+        Self {
+            animation: Animation::new(0.0)
+                .duration(duration)
+                .easing(Easing::Linear),
+            value: 0.0,
+            target: 0.0,
+        }
+    }
+
+    fn set(&mut self, target: f32, now: Instant) -> bool {
+        if self.target == target {
+            return false;
+        }
+
+        self.target = target;
+        self.animation.go_mut(target, now);
+        true
+    }
+
+    fn update(&mut self, now: Instant) -> bool {
+        self.value = self.animation.interpolate_with(|value| value, now);
+        self.animation.is_animating(now)
+    }
+}
+
 impl Default for State {
     fn default() -> Self {
         Self {
             offset_y: Offset::Absolute(0.0),
             offset_x: Offset::Absolute(0.0),
+            target_y: Offset::Absolute(0.0),
+            target_x: Offset::Absolute(0.0),
             interaction: Interaction::None,
-            keyboard_modifiers: keyboard::Modifiers::default(),
             last_notified: None,
             last_scrolled: None,
             is_scrollbar_visible: true,
+            scrolling_y: false,
+            scrolling_x: false,
+            last_tick_y: None,
+            last_tick_x: None,
+            hot_y: Tween::new(SCROLLBAR_HOT_DURATION),
+            hot_x: Tween::new(SCROLLBAR_HOT_DURATION),
+            press_y: Tween::new(SCROLLBAR_PRESS_DURATION),
+            press_x: Tween::new(SCROLLBAR_PRESS_DURATION),
         }
     }
 }
@@ -1687,6 +1965,10 @@ impl operation::Scrollable for State {
 
     fn scroll_to(&mut self, offset: AbsoluteOffset<Option<f32>>) {
         State::scroll_to(self, offset);
+    }
+
+    fn scroll_to_animated(&mut self, offset: AbsoluteOffset<Option<f32>>) {
+        State::scroll_to_animated(self, offset);
     }
 
     fn scroll_by(
@@ -1801,20 +2083,174 @@ impl State {
         content_bounds: Rectangle,
     ) {
         if bounds.height < content_bounds.height {
-            self.offset_y = Offset::Absolute(
+            let max = content_bounds.height - bounds.height;
+            let next =
                 (self.offset_y.absolute(bounds.height, content_bounds.height)
                     + delta.y)
-                    .clamp(0.0, content_bounds.height - bounds.height),
-            );
+                    .clamp(0.0, max);
+            self.offset_y = Offset::Absolute(next);
+            self.target_y = Offset::Absolute(next);
+            self.scrolling_y = false;
+            self.last_tick_y = None;
         }
 
         if bounds.width < content_bounds.width {
-            self.offset_x = Offset::Absolute(
+            let max = content_bounds.width - bounds.width;
+            let next =
                 (self.offset_x.absolute(bounds.width, content_bounds.width)
                     + delta.x)
-                    .clamp(0.0, content_bounds.width - bounds.width),
-            );
+                    .clamp(0.0, max);
+            self.offset_x = Offset::Absolute(next);
+            self.target_x = Offset::Absolute(next);
+            self.scrolling_x = false;
+            self.last_tick_x = None;
         }
+    }
+
+    fn jump_scroll(
+        &mut self,
+        direction: Direction,
+        delta: Vector<f32>,
+        bounds: Rectangle,
+        content_bounds: Rectangle,
+    ) {
+        if direction.vertical().is_some() {
+            let max = (content_bounds.height - bounds.height).max(0.0);
+            let next =
+                (self.offset_y.absolute(bounds.height, content_bounds.height)
+                    + delta.y)
+                    .clamp(0.0, max);
+            self.offset_y = Offset::Absolute(next);
+            self.target_y = Offset::Absolute(next);
+            self.scrolling_y = false;
+            self.last_tick_y = None;
+        }
+
+        if direction.horizontal().is_some() {
+            let max = (content_bounds.width - bounds.width).max(0.0);
+            let next =
+                (self.offset_x.absolute(bounds.width, content_bounds.width)
+                    + delta.x)
+                    .clamp(0.0, max);
+            self.offset_x = Offset::Absolute(next);
+            self.target_x = Offset::Absolute(next);
+            self.scrolling_x = false;
+            self.last_tick_x = None;
+        }
+    }
+
+    fn scroll_target(
+        &mut self,
+        direction: Direction,
+        delta: Vector<f32>,
+        bounds: Rectangle,
+        content_bounds: Rectangle,
+    ) {
+        if direction.vertical().is_some() {
+            let max = (content_bounds.height - bounds.height).max(0.0);
+            let target = self
+                .target_y
+                .absolute(bounds.height, content_bounds.height)
+                .clamp(0.0, max);
+            self.target_y =
+                Offset::Absolute((target + delta.y).clamp(0.0, max));
+        }
+
+        if direction.horizontal().is_some() {
+            let max = (content_bounds.width - bounds.width).max(0.0);
+            let target = self
+                .target_x
+                .absolute(bounds.width, content_bounds.width)
+                .clamp(0.0, max);
+            self.target_x =
+                Offset::Absolute((target + delta.x).clamp(0.0, max));
+        }
+    }
+
+    fn begin_smoothing(
+        &mut self,
+        direction: Direction,
+        bounds: Rectangle,
+        content_bounds: Rectangle,
+        now: Instant,
+    ) {
+        if direction.vertical().is_some() {
+            let max = (content_bounds.height - bounds.height).max(0.0);
+            let current = self
+                .offset_y
+                .absolute(bounds.height, content_bounds.height)
+                .clamp(0.0, max);
+            let target = self
+                .target_y
+                .absolute(bounds.height, content_bounds.height)
+                .clamp(0.0, max);
+
+            if (target - current).abs() > 0.5 && !self.scrolling_y {
+                self.scrolling_y = true;
+                self.last_tick_y = Some(now);
+            }
+        }
+
+        if direction.horizontal().is_some() {
+            let max = (content_bounds.width - bounds.width).max(0.0);
+            let current = self
+                .offset_x
+                .absolute(bounds.width, content_bounds.width)
+                .clamp(0.0, max);
+            let target = self
+                .target_x
+                .absolute(bounds.width, content_bounds.width)
+                .clamp(0.0, max);
+
+            if (target - current).abs() > 0.5 && !self.scrolling_x {
+                self.scrolling_x = true;
+                self.last_tick_x = Some(now);
+            }
+        }
+    }
+
+    fn tick_scroll(
+        &mut self,
+        lerp: f32,
+        direction: Direction,
+        bounds: Rectangle,
+        content_bounds: Rectangle,
+        now: Instant,
+    ) -> (bool, bool) {
+        let mut changed = false;
+        let mut animating = false;
+
+        if direction.vertical().is_some() {
+            let (axis_changed, axis_animating) = tick_axis(
+                &mut self.offset_y,
+                &mut self.target_y,
+                &mut self.scrolling_y,
+                &mut self.last_tick_y,
+                lerp,
+                bounds.height,
+                content_bounds.height,
+                now,
+            );
+            changed |= axis_changed;
+            animating |= axis_animating;
+        }
+
+        if direction.horizontal().is_some() {
+            let (axis_changed, axis_animating) = tick_axis(
+                &mut self.offset_x,
+                &mut self.target_x,
+                &mut self.scrolling_x,
+                &mut self.last_tick_x,
+                lerp,
+                bounds.width,
+                content_bounds.width,
+                now,
+            );
+            changed |= axis_changed;
+            animating |= axis_animating;
+        }
+
+        (changed, animating)
     }
 
     fn scroll_y_to(
@@ -1823,8 +2259,12 @@ impl State {
         bounds: Rectangle,
         content_bounds: Rectangle,
     ) {
-        self.offset_y = Offset::Relative(percentage.clamp(0.0, 1.0));
-        self.unsnap(bounds, content_bounds);
+        let max = (content_bounds.height - bounds.height).max(0.0);
+        let offset = Offset::Absolute(percentage.clamp(0.0, 1.0) * max);
+        self.offset_y = offset;
+        self.target_y = offset;
+        self.scrolling_y = false;
+        self.last_tick_y = None;
     }
 
     fn scroll_x_to(
@@ -1833,28 +2273,83 @@ impl State {
         bounds: Rectangle,
         content_bounds: Rectangle,
     ) {
-        self.offset_x = Offset::Relative(percentage.clamp(0.0, 1.0));
-        self.unsnap(bounds, content_bounds);
+        let max = (content_bounds.width - bounds.width).max(0.0);
+        let offset = Offset::Absolute(percentage.clamp(0.0, 1.0) * max);
+        self.offset_x = offset;
+        self.target_x = offset;
+        self.scrolling_x = false;
+        self.last_tick_x = None;
     }
 
     fn snap_to(&mut self, offset: RelativeOffset<Option<f32>>) {
         if let Some(x) = offset.x {
-            self.offset_x = Offset::Relative(x.clamp(0.0, 1.0));
+            let x = Offset::Relative(x.clamp(0.0, 1.0));
+            self.offset_x = x;
+            self.target_x = x;
+            self.scrolling_x = false;
+            self.last_tick_x = None;
         }
 
         if let Some(y) = offset.y {
-            self.offset_y = Offset::Relative(y.clamp(0.0, 1.0));
+            let y = Offset::Relative(y.clamp(0.0, 1.0));
+            self.offset_y = y;
+            self.target_y = y;
+            self.scrolling_y = false;
+            self.last_tick_y = None;
         }
     }
 
     fn scroll_to(&mut self, offset: AbsoluteOffset<Option<f32>>) {
         if let Some(x) = offset.x {
-            self.offset_x = Offset::Absolute(x.max(0.0));
+            let x = Offset::Absolute(x.max(0.0));
+            self.offset_x = x;
+            self.target_x = x;
+            self.scrolling_x = false;
+            self.last_tick_x = None;
         }
 
         if let Some(y) = offset.y {
-            self.offset_y = Offset::Absolute(y.max(0.0));
+            let y = Offset::Absolute(y.max(0.0));
+            self.offset_y = y;
+            self.target_y = y;
+            self.scrolling_y = false;
+            self.last_tick_y = None;
         }
+    }
+
+    fn scroll_to_animated(&mut self, offset: AbsoluteOffset<Option<f32>>) {
+        if let Some(x) = offset.x {
+            self.target_x = Offset::Absolute(x.max(0.0));
+        }
+
+        if let Some(y) = offset.y {
+            self.target_y = Offset::Absolute(y.max(0.0));
+        }
+    }
+
+    fn set_scrollbar_targets(
+        &mut self,
+        hover_x: bool,
+        hover_y: bool,
+        grabbed_x: bool,
+        grabbed_y: bool,
+        now: Instant,
+    ) -> bool {
+        let mut changed = false;
+        changed |= self.hot_x.set(f32::from(hover_x || grabbed_x), now);
+        changed |= self.hot_y.set(f32::from(hover_y || grabbed_y), now);
+        changed |= self.press_x.set(f32::from(grabbed_x), now);
+        changed |= self.press_y.set(f32::from(grabbed_y), now);
+        changed
+    }
+
+    fn tick_scrollbar_animations(&mut self, now: Instant) -> bool {
+        let mut animating = false;
+        animating |= self.hot_x.update(now);
+        animating |= self.hot_y.update(now);
+        animating |= self.press_x.update(now);
+        animating |= self.press_y.update(now);
+        animating
     }
 
     /// Scroll by the provided [`AbsoluteOffset`].
@@ -1865,17 +2360,6 @@ impl State {
         content_bounds: Rectangle,
     ) {
         self.scroll(Vector::new(offset.x, offset.y), bounds, content_bounds);
-    }
-
-    /// Unsnaps the current scroll position, if snapped, given the bounds of the
-    /// [`Scrollable`] and its contents.
-    fn unsnap(&mut self, bounds: Rectangle, content_bounds: Rectangle) {
-        self.offset_x = Offset::Absolute(
-            self.offset_x.absolute(bounds.width, content_bounds.width),
-        );
-        self.offset_y = Offset::Absolute(
-            self.offset_y.absolute(bounds.height, content_bounds.height),
-        );
     }
 
     /// Returns the scrolling translation of the [`State`], given a [`Direction`],
@@ -1932,6 +2416,82 @@ impl State {
     }
 }
 
+fn tick_axis(
+    offset: &mut Offset,
+    target: &mut Offset,
+    scrolling: &mut bool,
+    last_tick: &mut Option<Instant>,
+    lerp: f32,
+    viewport: f32,
+    content: f32,
+    now: Instant,
+) -> (bool, bool) {
+    let max = (content - viewport).max(0.0);
+    let target_absolute = target.absolute(viewport, content).clamp(0.0, max);
+    *target = Offset::Absolute(target_absolute);
+
+    let current = offset.absolute(viewport, content).clamp(0.0, max);
+    let mut changed = false;
+
+    if let Offset::Absolute(value) = *offset
+        && (value - current).abs() > f32::EPSILON
+    {
+        *offset = Offset::Absolute(current);
+        changed = true;
+    }
+
+    let remaining = target_absolute - current;
+
+    if remaining.abs() > 0.5 {
+        if !*scrolling {
+            *scrolling = true;
+            *last_tick = Some(now);
+        } else {
+            let last = last_tick.unwrap_or(now);
+
+            if last == now {
+                return (changed, true);
+            }
+
+            let elapsed =
+                now.duration_since(last).as_secs_f32().clamp(0.004, 0.05);
+            let factor = if lerp <= 0.0 {
+                1.0
+            } else {
+                1.0 - (1.0 - lerp).powf(elapsed * 60.0)
+            };
+            let next = if lerp <= 0.0 {
+                target_absolute
+            } else {
+                (current + remaining * factor).clamp(0.0, max)
+            };
+
+            if (target_absolute - next).abs() <= 0.5 {
+                *offset = Offset::Absolute(target_absolute);
+                *scrolling = false;
+                *last_tick = None;
+                return (true, false);
+            }
+
+            *offset = Offset::Absolute(next);
+            *last_tick = Some(now);
+            return (true, true);
+        }
+
+        return (changed, true);
+    }
+
+    *scrolling = false;
+    *last_tick = None;
+
+    if (current - target_absolute).abs() > f32::EPSILON {
+        *offset = Offset::Absolute(target_absolute);
+        return (true, false);
+    }
+
+    (changed, false)
+}
+
 #[derive(Debug)]
 /// State of both [`Scrollbar`]s.
 struct Scrollbars {
@@ -1951,152 +2511,191 @@ impl Scrollbars {
 
         let show_scrollbar_x = direction
             .horizontal()
-            .filter(|_scrollbar| content_bounds.width > bounds.width);
+            .filter(|_| content_bounds.width - bounds.width > 0.5);
 
         let show_scrollbar_y = direction
             .vertical()
-            .filter(|_scrollbar| content_bounds.height > bounds.height);
+            .filter(|_| content_bounds.height - bounds.height > 0.5);
 
-        let y_scrollbar = if let Some(vertical) = show_scrollbar_y {
+        let y_scrollbar = show_scrollbar_y.map(|vertical| {
             let Scrollbar {
                 width,
                 margin,
                 scroller_width,
+                scroller_hover_width,
+                scroller_min_length,
+                inset_start,
+                inset_end,
+                cross_inset,
+                alignment,
+                visible,
                 ..
             } = *vertical;
 
-            // Adjust the height of the vertical scrollbar if the horizontal scrollbar
-            // is present
-            let x_scrollbar_height = show_scrollbar_x
-                .map_or(0.0, |h| h.width.max(h.scroller_width) + h.margin);
-
-            let total_scrollbar_width =
-                width.max(scroller_width) + 2.0 * margin;
-
-            // Total bounds of the scrollbar + margin + scroller width
-            let total_scrollbar_bounds = Rectangle {
-                x: bounds.x + bounds.width - total_scrollbar_width,
-                y: bounds.y,
-                width: total_scrollbar_width,
-                height: (bounds.height - x_scrollbar_height).max(0.0),
-            };
-
-            // Bounds of just the scrollbar
-            let scrollbar_bounds = Rectangle {
-                x: bounds.x + bounds.width
-                    - total_scrollbar_width / 2.0
-                    - width / 2.0,
-                y: bounds.y,
-                width,
-                height: (bounds.height - x_scrollbar_height).max(0.0),
-            };
-
-            let ratio = bounds.height / content_bounds.height;
-
-            let scroller = if ratio >= 1.0 {
-                None
-            } else {
-                // min height for easier grabbing with super tall content
-                let scroller_height =
-                    (scrollbar_bounds.height * ratio).max(2.0);
-                let scroller_offset =
-                    translation.y * ratio * scrollbar_bounds.height
-                        / bounds.height;
-
-                let scroller_bounds = Rectangle {
-                    x: bounds.x + bounds.width
-                        - total_scrollbar_width / 2.0
-                        - scroller_width / 2.0,
-                    y: (scrollbar_bounds.y + scroller_offset).max(0.0),
-                    width: scroller_width,
-                    height: scroller_height,
+            if !visible {
+                let empty = Rectangle {
+                    x: bounds.x,
+                    y: bounds.y,
+                    width: 0.0,
+                    height: 0.0,
                 };
 
-                Some(internals::Scroller {
-                    bounds: scroller_bounds,
-                })
+                return internals::Scrollbar {
+                    bounds: empty,
+                    hit_bounds: empty,
+                    scroller: None,
+                    alignment,
+                    disabled: true,
+                };
+            }
+
+            let hover_width = scroller_hover_width
+                .unwrap_or(scroller_width)
+                .max(scroller_width);
+            let cross = cross_inset + margin;
+            let track = Rectangle {
+                x: bounds.x + bounds.width - cross - width,
+                y: bounds.y + inset_start,
+                width,
+                height: (bounds.height - inset_start - inset_end).max(0.0),
+            };
+            let overhang = (hover_width - scroller_width).max(0.0);
+            let hit_bounds = Rectangle {
+                x: track.x - overhang,
+                y: track.y,
+                width: overhang + scroller_width,
+                height: track.height,
             };
 
-            Some(internals::Scrollbar {
-                total_bounds: total_scrollbar_bounds,
-                bounds: scrollbar_bounds,
-                scroller,
-                alignment: vertical.alignment,
-                disabled: content_bounds.height <= bounds.height,
-            })
-        } else {
-            None
-        };
+            let content_length = content_bounds.height.max(bounds.height);
+            let ratio = if content_length > 0.0 {
+                bounds.height / content_length
+            } else {
+                1.0
+            };
+            let scroller_length = (track.height * ratio)
+                .max(scroller_min_length)
+                .min(track.height);
+            let max_scroll = (content_bounds.height - bounds.height).max(0.0);
+            let travel = (track.height - scroller_length).max(0.0);
+            let offset = if max_scroll > 0.0 {
+                (translation.y / max_scroll).clamp(0.0, 1.0) * travel
+            } else {
+                0.0
+            };
+            let thickness = scroller_width
+                + (hover_width - scroller_width)
+                    * state.hot_y.value.clamp(0.0, 1.0);
+            let far_edge = track.x + scroller_width;
+            let scroller =
+                (scroller_length > 0.0).then_some(internals::Scroller {
+                    bounds: Rectangle {
+                        x: far_edge - thickness,
+                        y: track.y + offset,
+                        width: thickness,
+                        height: scroller_length,
+                    },
+                    length: scroller_length,
+                });
 
-        let x_scrollbar = if let Some(horizontal) = show_scrollbar_x {
+            internals::Scrollbar {
+                bounds: track,
+                hit_bounds,
+                scroller,
+                alignment,
+                disabled: content_bounds.height <= bounds.height + 0.5,
+            }
+        });
+
+        let x_scrollbar = show_scrollbar_x.map(|horizontal| {
             let Scrollbar {
                 width,
                 margin,
                 scroller_width,
+                scroller_hover_width,
+                scroller_min_length,
+                inset_start,
+                inset_end,
+                cross_inset,
+                alignment,
+                visible,
                 ..
             } = *horizontal;
 
-            // Need to adjust the width of the horizontal scrollbar if the vertical scrollbar
-            // is present
-            let scrollbar_y_width = y_scrollbar
-                .map_or(0.0, |scrollbar| scrollbar.total_bounds.width);
-
-            let total_scrollbar_height =
-                width.max(scroller_width) + 2.0 * margin;
-
-            // Total bounds of the scrollbar + margin + scroller width
-            let total_scrollbar_bounds = Rectangle {
-                x: bounds.x,
-                y: bounds.y + bounds.height - total_scrollbar_height,
-                width: (bounds.width - scrollbar_y_width).max(0.0),
-                height: total_scrollbar_height,
-            };
-
-            // Bounds of just the scrollbar
-            let scrollbar_bounds = Rectangle {
-                x: bounds.x,
-                y: bounds.y + bounds.height
-                    - total_scrollbar_height / 2.0
-                    - width / 2.0,
-                width: (bounds.width - scrollbar_y_width).max(0.0),
-                height: width,
-            };
-
-            let ratio = bounds.width / content_bounds.width;
-
-            let scroller = if ratio >= 1.0 {
-                None
-            } else {
-                // min width for easier grabbing with extra wide content
-                let scroller_length = (scrollbar_bounds.width * ratio).max(2.0);
-                let scroller_offset =
-                    translation.x * ratio * scrollbar_bounds.width
-                        / bounds.width;
-
-                let scroller_bounds = Rectangle {
-                    x: (scrollbar_bounds.x + scroller_offset).max(0.0),
-                    y: bounds.y + bounds.height
-                        - total_scrollbar_height / 2.0
-                        - scroller_width / 2.0,
-                    width: scroller_length,
-                    height: scroller_width,
+            if !visible {
+                let empty = Rectangle {
+                    x: bounds.x,
+                    y: bounds.y,
+                    width: 0.0,
+                    height: 0.0,
                 };
 
-                Some(internals::Scroller {
-                    bounds: scroller_bounds,
-                })
+                return internals::Scrollbar {
+                    bounds: empty,
+                    hit_bounds: empty,
+                    scroller: None,
+                    alignment,
+                    disabled: true,
+                };
+            }
+
+            let hover_width = scroller_hover_width
+                .unwrap_or(scroller_width)
+                .max(scroller_width);
+            let cross = cross_inset + margin;
+            let track = Rectangle {
+                x: bounds.x + inset_start,
+                y: bounds.y + bounds.height - cross - width,
+                width: (bounds.width - inset_start - inset_end).max(0.0),
+                height: width,
+            };
+            let overhang = (hover_width - scroller_width).max(0.0);
+            let hit_bounds = Rectangle {
+                x: track.x,
+                y: track.y - overhang,
+                width: track.width,
+                height: overhang + scroller_width,
             };
 
-            Some(internals::Scrollbar {
-                total_bounds: total_scrollbar_bounds,
-                bounds: scrollbar_bounds,
+            let content_length = content_bounds.width.max(bounds.width);
+            let ratio = if content_length > 0.0 {
+                bounds.width / content_length
+            } else {
+                1.0
+            };
+            let scroller_length = (track.width * ratio)
+                .max(scroller_min_length)
+                .min(track.width);
+            let max_scroll = (content_bounds.width - bounds.width).max(0.0);
+            let travel = (track.width - scroller_length).max(0.0);
+            let offset = if max_scroll > 0.0 {
+                (translation.x / max_scroll).clamp(0.0, 1.0) * travel
+            } else {
+                0.0
+            };
+            let thickness = scroller_width
+                + (hover_width - scroller_width)
+                    * state.hot_x.value.clamp(0.0, 1.0);
+            let far_edge = track.y + scroller_width;
+            let scroller =
+                (scroller_length > 0.0).then_some(internals::Scroller {
+                    bounds: Rectangle {
+                        x: track.x + offset,
+                        y: far_edge - thickness,
+                        width: scroller_length,
+                        height: thickness,
+                    },
+                    length: scroller_length,
+                });
+
+            internals::Scrollbar {
+                bounds: track,
+                hit_bounds,
                 scroller,
-                alignment: horizontal.alignment,
-                disabled: content_bounds.width <= bounds.width,
-            })
-        } else {
-            None
-        };
+                alignment,
+                disabled: content_bounds.width <= bounds.width + 0.5,
+            }
+        });
 
         Self {
             y: y_scrollbar,
@@ -2133,30 +2732,44 @@ impl Scrollbars {
         let scrollbar = self.y?;
         let scroller = scrollbar.scroller?;
 
-        if scrollbar.total_bounds.contains(cursor_position) {
-            Some(if scroller.bounds.contains(cursor_position) {
+        if !scrollbar.hit_bounds.contains(cursor_position)
+            || scrollbar.bounds.height <= scroller.length
+        {
+            return None;
+        }
+
+        Some(
+            if cursor_position.y >= scroller.bounds.y
+                && cursor_position.y
+                    <= scroller.bounds.y + scroller.bounds.height
+            {
                 (cursor_position.y - scroller.bounds.y) / scroller.bounds.height
             } else {
                 0.5
-            })
-        } else {
-            None
-        }
+            },
+        )
     }
 
     fn grab_x_scroller(&self, cursor_position: Point) -> Option<f32> {
         let scrollbar = self.x?;
         let scroller = scrollbar.scroller?;
 
-        if scrollbar.total_bounds.contains(cursor_position) {
-            Some(if scroller.bounds.contains(cursor_position) {
+        if !scrollbar.hit_bounds.contains(cursor_position)
+            || scrollbar.bounds.width <= scroller.length
+        {
+            return None;
+        }
+
+        Some(
+            if cursor_position.x >= scroller.bounds.x
+                && cursor_position.x
+                    <= scroller.bounds.x + scroller.bounds.width
+            {
                 (cursor_position.x - scroller.bounds.x) / scroller.bounds.width
             } else {
                 0.5
-            })
-        } else {
-            None
-        }
+            },
+        )
     }
 
     fn active(&self) -> bool {
@@ -2171,8 +2784,8 @@ pub(super) mod internals {
 
     #[derive(Debug, Copy, Clone)]
     pub struct Scrollbar {
-        pub total_bounds: Rectangle,
         pub bounds: Rectangle,
+        pub hit_bounds: Rectangle,
         pub scroller: Option<Scroller>,
         pub alignment: Anchor,
         pub disabled: bool,
@@ -2181,7 +2794,7 @@ pub(super) mod internals {
     impl Scrollbar {
         /// Returns whether the mouse is over the scrollbar or not.
         pub fn is_mouse_over(&self, cursor_position: Point) -> bool {
-            self.total_bounds.contains(cursor_position)
+            self.hit_bounds.contains(cursor_position)
         }
 
         /// Returns the y-axis scrolled percentage from the cursor position.
@@ -2191,10 +2804,16 @@ pub(super) mod internals {
             cursor_position: Point,
         ) -> f32 {
             if let Some(scroller) = self.scroller {
+                let travel = self.bounds.height - scroller.length;
+
+                if travel <= 0.0 {
+                    return 0.0;
+                }
+
                 let percentage = (cursor_position.y
                     - self.bounds.y
-                    - scroller.bounds.height * grabbed_at)
-                    / (self.bounds.height - scroller.bounds.height);
+                    - scroller.length * grabbed_at)
+                    / travel;
 
                 match self.alignment {
                     Anchor::Start => percentage,
@@ -2212,10 +2831,16 @@ pub(super) mod internals {
             cursor_position: Point,
         ) -> f32 {
             if let Some(scroller) = self.scroller {
+                let travel = self.bounds.width - scroller.length;
+
+                if travel <= 0.0 {
+                    return 0.0;
+                }
+
                 let percentage = (cursor_position.x
                     - self.bounds.x
-                    - scroller.bounds.width * grabbed_at)
-                    / (self.bounds.width - scroller.bounds.width);
+                    - scroller.length * grabbed_at)
+                    / travel;
 
                 match self.alignment {
                     Anchor::Start => percentage,
@@ -2230,8 +2855,129 @@ pub(super) mod internals {
     /// The handle of a [`Scrollbar`].
     #[derive(Debug, Clone, Copy)]
     pub struct Scroller {
-        /// The bounds of the [`Scroller`].
+        /// The bounds of the [`Scroller`], before the press scale.
         pub bounds: Rectangle,
+        /// The length of the scroller along the scroll axis.
+        pub length: f32,
+    }
+}
+
+fn axis_status(
+    axis: ScrollAxis,
+    hover_x: bool,
+    hover_y: bool,
+    grabbed_x: bool,
+    grabbed_y: bool,
+    disabled_x: bool,
+    disabled_y: bool,
+) -> Status {
+    match axis {
+        ScrollAxis::Vertical => {
+            if grabbed_y {
+                Status::Dragged {
+                    is_horizontal_scrollbar_dragged: false,
+                    is_vertical_scrollbar_dragged: true,
+                    is_horizontal_scrollbar_disabled: disabled_x,
+                    is_vertical_scrollbar_disabled: disabled_y,
+                }
+            } else if hover_y {
+                Status::Hovered {
+                    is_horizontal_scrollbar_hovered: false,
+                    is_vertical_scrollbar_hovered: true,
+                    is_horizontal_scrollbar_disabled: disabled_x,
+                    is_vertical_scrollbar_disabled: disabled_y,
+                }
+            } else {
+                Status::Active {
+                    is_horizontal_scrollbar_disabled: disabled_x,
+                    is_vertical_scrollbar_disabled: disabled_y,
+                }
+            }
+        }
+        ScrollAxis::Horizontal => {
+            if grabbed_x {
+                Status::Dragged {
+                    is_horizontal_scrollbar_dragged: true,
+                    is_vertical_scrollbar_dragged: false,
+                    is_horizontal_scrollbar_disabled: disabled_x,
+                    is_vertical_scrollbar_disabled: disabled_y,
+                }
+            } else if hover_x {
+                Status::Hovered {
+                    is_horizontal_scrollbar_hovered: true,
+                    is_vertical_scrollbar_hovered: false,
+                    is_horizontal_scrollbar_disabled: disabled_x,
+                    is_vertical_scrollbar_disabled: disabled_y,
+                }
+            } else {
+                Status::Active {
+                    is_horizontal_scrollbar_disabled: disabled_x,
+                    is_vertical_scrollbar_disabled: disabled_y,
+                }
+            }
+        }
+    }
+}
+
+fn blend_rail(base: Rail, hot: Rail, factor: f32) -> Rail {
+    let factor = factor.clamp(0.0, 1.0);
+
+    Rail {
+        background: blend_background(base.background, hot.background, factor),
+        border: blend_border(base.border, hot.border, factor),
+        scroller: Scroller {
+            background: blend_background(
+                Some(base.scroller.background),
+                Some(hot.scroller.background),
+                factor,
+            )
+            .unwrap_or(base.scroller.background),
+            border: blend_border(
+                base.scroller.border,
+                hot.scroller.border,
+                factor,
+            ),
+        },
+    }
+}
+
+fn blend_background(
+    base: Option<Background>,
+    hot: Option<Background>,
+    factor: f32,
+) -> Option<Background> {
+    match (base, hot) {
+        (Some(Background::Color(base)), Some(Background::Color(hot))) => {
+            Some(Background::Color(blend_color(base, hot, factor)))
+        }
+        (base, hot) => {
+            if factor >= 0.5 {
+                hot.or(base)
+            } else {
+                base.or(hot)
+            }
+        }
+    }
+}
+
+fn blend_border(base: Border, hot: Border, factor: f32) -> Border {
+    Border {
+        color: blend_color(base.color, hot.color, factor),
+        width: base.width + (hot.width - base.width) * factor,
+        radius: if factor >= 0.5 {
+            hot.radius
+        } else {
+            base.radius
+        },
+    }
+}
+
+fn blend_color(base: Color, hot: Color, factor: f32) -> Color {
+    Color {
+        r: base.r + (hot.r - base.r) * factor,
+        g: base.g + (hot.g - base.g) * factor,
+        b: base.b + (hot.b - base.b) * factor,
+        a: base.a + (hot.a - base.a) * factor,
     }
 }
 
@@ -2436,5 +3182,182 @@ pub fn default(theme: &Theme, status: Status) -> Style {
                 auto_scroll,
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rect(width: f32, height: f32) -> Rectangle {
+        Rectangle {
+            x: 0.0,
+            y: 0.0,
+            width,
+            height,
+        }
+    }
+
+    #[test]
+    fn a_wheel_target_eases_by_the_frame_time() {
+        let mut offset = Offset::Absolute(0.0);
+        let mut target = Offset::Absolute(100.0);
+        let mut scrolling = false;
+        let mut last_tick = None;
+        let start = Instant::now();
+
+        let (changed, animating) = tick_axis(
+            &mut offset,
+            &mut target,
+            &mut scrolling,
+            &mut last_tick,
+            0.16,
+            100.0,
+            1000.0,
+            start,
+        );
+        assert!(!changed);
+        assert!(animating);
+
+        let later = start + Duration::from_millis(16);
+        let (changed, animating) = tick_axis(
+            &mut offset,
+            &mut target,
+            &mut scrolling,
+            &mut last_tick,
+            0.16,
+            100.0,
+            1000.0,
+            later,
+        );
+        assert!(changed);
+        assert!(animating);
+
+        let Offset::Absolute(value) = offset else {
+            panic!("expected an absolute offset");
+        };
+        let expected = 100.0 * (1.0 - (1.0 - 0.16_f32).powf(0.016 * 60.0));
+        assert!((value - expected).abs() < 0.001);
+    }
+
+    #[test]
+    fn a_trackpad_delta_moves_and_targets_together() {
+        let mut state = State::default();
+        let direction = Direction::Vertical(Scrollbar::default());
+        let bounds = rect(200.0, 300.0);
+        let content = rect(200.0, 1000.0);
+
+        state.jump_scroll(direction, Vector::new(0.0, 120.0), bounds, content);
+
+        assert_eq!(state.offset_y, Offset::Absolute(120.0));
+        assert_eq!(state.target_y, Offset::Absolute(120.0));
+        assert!(!state.scrolling_y);
+    }
+
+    #[test]
+    fn a_vertical_scrollbar_uses_the_slint_geometry() {
+        let state = State::default();
+        let direction = Direction::Vertical(
+            Scrollbar::new()
+                .width(6.0)
+                .scroller_width(8.0)
+                .scroller_hover_width(10.0)
+                .scroller_min_length(32.0)
+                .cross_inset(8.0)
+                .inset_start(8.0)
+                .inset_end(8.0),
+        );
+        let scrollbars = Scrollbars::new(
+            &state,
+            direction,
+            rect(200.0, 300.0),
+            rect(200.0, 1000.0),
+        );
+        let scrollbar = scrollbars.y.expect("a vertical scrollbar");
+
+        assert_eq!(scrollbar.bounds.x, 186.0);
+        assert_eq!(scrollbar.bounds.y, 8.0);
+        assert_eq!(scrollbar.bounds.width, 6.0);
+        assert_eq!(scrollbar.bounds.height, 284.0);
+
+        let scroller = scrollbar.scroller.expect("a scroller");
+        assert!((scroller.bounds.x - 186.0).abs() < 0.001);
+        assert!((scroller.bounds.width - 8.0).abs() < 0.001);
+        assert!((scroller.length - 284.0 * 0.3).abs() < 0.001);
+        assert_eq!(scrollbar.hit_bounds.x, 184.0);
+        assert_eq!(scrollbar.hit_bounds.width, 10.0);
+    }
+
+    #[test]
+    fn shrinking_content_clamps_the_offset_and_target() {
+        let mut state = State::default();
+        state.offset_y = Offset::Absolute(500.0);
+        state.target_y = Offset::Absolute(500.0);
+
+        let (changed, animating) = tick_axis(
+            &mut state.offset_y,
+            &mut state.target_y,
+            &mut state.scrolling_y,
+            &mut state.last_tick_y,
+            0.16,
+            300.0,
+            400.0,
+            Instant::now(),
+        );
+
+        assert!(changed);
+        assert!(!animating);
+        assert_eq!(state.offset_y, Offset::Absolute(100.0));
+        assert_eq!(state.target_y, Offset::Absolute(100.0));
+    }
+
+    #[test]
+    fn a_hidden_scrollbar_still_clips_the_content() {
+        let state = State::default();
+        let direction = Direction::Vertical(Scrollbar::hidden());
+        let scrollbars = Scrollbars::new(
+            &state,
+            direction,
+            rect(200.0, 300.0),
+            rect(200.0, 1000.0),
+        );
+
+        assert!(scrollbars.active());
+        let scrollbar = scrollbars.y.expect("a hidden scrollbar entry");
+        assert_eq!(scrollbar.bounds.width, 0.0);
+        assert!(scrollbar.scroller.is_none());
+    }
+
+    #[test]
+    fn a_horizontal_scrollbar_sits_on_the_bottom_with_its_own_insets() {
+        let state = State::default();
+        let direction = Direction::Horizontal(
+            Scrollbar::new()
+                .width(6.0)
+                .scroller_width(8.0)
+                .scroller_hover_width(10.0)
+                .scroller_min_length(32.0)
+                .cross_inset(4.0)
+                .inset_start(8.0)
+                .inset_end(8.0),
+        );
+        let scrollbars = Scrollbars::new(
+            &state,
+            direction,
+            rect(300.0, 200.0),
+            rect(1000.0, 200.0),
+        );
+        let scrollbar = scrollbars.x.expect("a horizontal scrollbar");
+
+        assert_eq!(scrollbar.bounds.x, 8.0);
+        assert_eq!(scrollbar.bounds.y, 190.0);
+        assert_eq!(scrollbar.bounds.width, 284.0);
+        assert_eq!(scrollbar.bounds.height, 6.0);
+
+        let scroller = scrollbar.scroller.expect("a scroller");
+        assert!((scroller.bounds.y - 190.0).abs() < 0.001);
+        assert!((scroller.bounds.height - 8.0).abs() < 0.001);
+        assert_eq!(scrollbar.hit_bounds.y, 188.0);
+        assert_eq!(scrollbar.hit_bounds.height, 10.0);
     }
 }

@@ -233,22 +233,46 @@ pub fn window_event(
         },
         // Ignore keyboard presses/releases during window focus/unfocus
         WindowEvent::KeyboardInput { is_synthetic, .. } if is_synthetic => None,
-        WindowEvent::KeyboardInput { event, .. } => Some(Event::Keyboard({
-            let key = {
-                #[cfg(not(target_arch = "wasm32"))]
-                {
-                    use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
-                    event.key_without_modifiers()
-                }
+        WindowEvent::KeyboardInput { event, .. } => {
+            // TEMPORARY debug helper: Option+E / Option+N inject a wheel notch up
+            // / down at the cursor, so wheel scrolling can be tested without a
+            // mouse. Remove once the scroll behaviour has been checked.
+            if event.state == winit::event::ElementState::Pressed
+                && modifiers.alt_key()
+            {
+                let synthetic_y = match event.physical_key {
+                    winit::keyboard::PhysicalKey::Code(
+                        winit::keyboard::KeyCode::KeyE,
+                    ) => Some(1.0),
+                    winit::keyboard::PhysicalKey::Code(
+                        winit::keyboard::KeyCode::KeyN,
+                    ) => Some(-1.0),
+                    _ => None,
+                };
 
-                #[cfg(target_arch = "wasm32")]
-                {
-                    // TODO: Fix inconsistent API on Wasm
-                    event.logical_key.clone()
+                if let Some(y) = synthetic_y {
+                    return Some(Event::Mouse(mouse::Event::WheelScrolled {
+                        delta: mouse::ScrollDelta::Lines { x: 0.0, y },
+                    }));
                 }
-            };
+            }
 
-            let text = {
+            Some(Event::Keyboard({
+                let key = {
+                    #[cfg(not(target_arch = "wasm32"))]
+                    {
+                        use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
+                        event.key_without_modifiers()
+                    }
+
+                    #[cfg(target_arch = "wasm32")]
+                    {
+                        // TODO: Fix inconsistent API on Wasm
+                        event.logical_key.clone()
+                    }
+                };
+
+                let text = {
                 #[cfg(not(target_arch = "wasm32"))]
                 {
                     use crate::core::SmolStr;
@@ -264,56 +288,59 @@ pub fn window_event(
                 }
             }.filter(|text| !text.as_str().chars().any(is_private_use));
 
-            let winit::event::KeyEvent {
-                state,
-                location,
-                logical_key,
-                physical_key,
-                repeat,
-                ..
-            } = event;
+                let winit::event::KeyEvent {
+                    state,
+                    location,
+                    logical_key,
+                    physical_key,
+                    repeat,
+                    ..
+                } = event;
 
-            let key = self::key(key);
-            let modified_key = self::key(logical_key);
-            let physical_key = self::physical_key(physical_key);
-            let modifiers = self::modifiers(modifiers);
+                let key = self::key(key);
+                let modified_key = self::key(logical_key);
+                let physical_key = self::physical_key(physical_key);
+                let modifiers = self::modifiers(modifiers);
 
-            let location = match location {
-                winit::keyboard::KeyLocation::Standard => {
-                    keyboard::Location::Standard
-                }
-                winit::keyboard::KeyLocation::Left => keyboard::Location::Left,
-                winit::keyboard::KeyLocation::Right => {
-                    keyboard::Location::Right
-                }
-                winit::keyboard::KeyLocation::Numpad => {
-                    keyboard::Location::Numpad
-                }
-            };
+                let location = match location {
+                    winit::keyboard::KeyLocation::Standard => {
+                        keyboard::Location::Standard
+                    }
+                    winit::keyboard::KeyLocation::Left => {
+                        keyboard::Location::Left
+                    }
+                    winit::keyboard::KeyLocation::Right => {
+                        keyboard::Location::Right
+                    }
+                    winit::keyboard::KeyLocation::Numpad => {
+                        keyboard::Location::Numpad
+                    }
+                };
 
-            match state {
-                winit::event::ElementState::Pressed => {
-                    keyboard::Event::KeyPressed {
-                        key,
-                        modified_key,
-                        physical_key,
-                        modifiers,
-                        location,
-                        text,
-                        repeat,
+                match state {
+                    winit::event::ElementState::Pressed => {
+                        keyboard::Event::KeyPressed {
+                            key,
+                            modified_key,
+                            physical_key,
+                            modifiers,
+                            location,
+                            text,
+                            repeat,
+                        }
+                    }
+                    winit::event::ElementState::Released => {
+                        keyboard::Event::KeyReleased {
+                            key,
+                            modified_key,
+                            physical_key,
+                            modifiers,
+                            location,
+                        }
                     }
                 }
-                winit::event::ElementState::Released => {
-                    keyboard::Event::KeyReleased {
-                        key,
-                        modified_key,
-                        physical_key,
-                        modifiers,
-                        location,
-                    }
-                }
-            }
-        })),
+            }))
+        }
         WindowEvent::ModifiersChanged(new_modifiers) => {
             Some(Event::Keyboard(keyboard::Event::ModifiersChanged(
                 self::modifiers(new_modifiers.state()),

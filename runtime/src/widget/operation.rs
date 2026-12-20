@@ -38,6 +38,18 @@ pub fn scroll_to<T>(
     )))
 }
 
+/// Scrolls the scrollable with the given [`Id`] towards the provided
+/// [`AbsoluteOffset`], letting it ease the movement.
+pub fn scroll_to_animated<T>(
+    id: impl Into<Id>,
+    offset: impl Into<AbsoluteOffset<Option<f32>>>,
+) -> Task<T> {
+    task::effect(Action::widget(operation::scrollable::scroll_to_animated(
+        id.into(),
+        offset.into(),
+    )))
+}
+
 /// Scrolls the scrollable with the given [`Id`] by the provided [`AbsoluteOffset`].
 pub fn scroll_by<T>(id: impl Into<Id>, offset: AbsoluteOffset) -> Task<T> {
     task::effect(Action::widget(operation::scrollable::scroll_by(

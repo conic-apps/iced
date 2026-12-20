@@ -10,6 +10,12 @@ pub trait Scrollable {
     /// Scroll the widget to the given [`AbsoluteOffset`] along the horizontal & vertical axis.
     fn scroll_to(&mut self, offset: AbsoluteOffset<Option<f32>>);
 
+    /// Scroll the widget towards the given [`AbsoluteOffset`] along the
+    /// horizontal & vertical axis, letting the widget ease the movement.
+    fn scroll_to_animated(&mut self, offset: AbsoluteOffset<Option<f32>>) {
+        self.scroll_to(offset);
+    }
+
     /// Scroll the widget by the given [`AbsoluteOffset`] along the horizontal & vertical axis.
     fn scroll_by(
         &mut self,
@@ -83,6 +89,40 @@ pub fn scroll_to<T>(
     }
 
     ScrollTo { target, offset }
+}
+
+/// Produces an [`Operation`] that scrolls the widget with the given [`Id`]
+/// towards the provided [`AbsoluteOffset`], letting the widget ease the
+/// movement.
+pub fn scroll_to_animated<T>(
+    target: Id,
+    offset: AbsoluteOffset<Option<f32>>,
+) -> impl Operation<T> {
+    struct ScrollToAnimated {
+        target: Id,
+        offset: AbsoluteOffset<Option<f32>>,
+    }
+
+    impl<T> Operation<T> for ScrollToAnimated {
+        fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<T>)) {
+            operate(self);
+        }
+
+        fn scrollable(
+            &mut self,
+            id: Option<&Id>,
+            _bounds: Rectangle,
+            _content_bounds: Rectangle,
+            _translation: Vector,
+            state: &mut dyn Scrollable,
+        ) {
+            if Some(&self.target) == id {
+                state.scroll_to_animated(self.offset);
+            }
+        }
+    }
+
+    ScrollToAnimated { target, offset }
 }
 
 /// Produces an [`Operation`] that scrolls the widget with the given [`Id`] by
