@@ -11,6 +11,8 @@ struct Composite {
     // x = opacity, y = 1.0 when the texture spans `source` and 0.0 when it
     // spans the whole target.
     params: vec4<f32>,
+    // Maps destination pixels back to the source pixels to sample.
+    inverse: mat4x4<f32>,
 }
 
 @group(0) @binding(0) var u_sampler: sampler;
@@ -29,18 +31,16 @@ fn rounded_box_sdf(p: vec2<f32>, size: vec2<f32>, corners: vec4<f32>) -> f32 {
 
 @fragment
 fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
+    let source = (u_composite.inverse * vec4<f32>(input.position.xy, 0.0, 1.0)).xy;
+
     // The texture either covers the whole target (a group's own texture) or
     // just the rectangle it was captured from (a blurred backdrop).
-    let uv = mix(
-        input.uv,
-        (input.position.xy - u_composite.source.xy) / u_composite.source.zw,
-        u_composite.params.y
-    );
+    let uv = (source - u_composite.source.xy) / u_composite.source.zw;
 
     let color = textureSample(u_texture_2d, u_sampler, uv);
 
     let center = u_composite.rect.xy + u_composite.rect.zw * 0.5;
-    let p = (center - input.position.xy) * 2.0;
+    let p = (center - source) * 2.0;
     let distance = rounded_box_sdf(
         p,
         u_composite.rect.zw,

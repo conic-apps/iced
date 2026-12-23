@@ -7,6 +7,7 @@ use iced_wgpu::Renderer;
 use iced_wgpu::core::renderer::{Group, Headless, Quad, Renderer as _};
 use iced_wgpu::core::{
     Background, Border, Color, Font, Pixels, Rectangle, Shadow, Size,
+    Transformation,
 };
 
 const SIZE: u32 = 100;
@@ -210,6 +211,52 @@ fn a_groups_corners_are_cut_out() {
     // The middle of the group is untouched.
     let (r, g, _) = rgb(&bytes, 50, 50);
     assert!(g > 240 && r < 12, "the group is not green: r={r} g={g}");
+}
+
+#[test]
+fn a_transformed_group_rotates_and_moves_its_content() {
+    let Some(bytes) = render(|renderer| {
+        let bounds = rect(20.0, 20.0, 40.0, 40.0);
+        let center = bounds.center();
+        let transformation =
+            Transformation::translate(center.x + 20.0, center.y + 10.0)
+                * Transformation::rotate(std::f32::consts::FRAC_PI_2)
+                * Transformation::translate(-center.x, -center.y);
+
+        renderer.with_group(
+            bounds,
+            Group::opacity(1.0).transformed(transformation),
+            |renderer| {
+                renderer.fill_quad(
+                    quad(20.0, 20.0, 40.0, 20.0),
+                    Background::Color(GREEN),
+                );
+            },
+        );
+    }) else {
+        eprintln!("skipping: no wgpu adapter");
+        return;
+    };
+
+    // The source's top half is the destination's right half, moved by (20, 10).
+    let (r, g, b) = rgb(&bytes, 70, 50);
+    assert!(
+        g > 240 && r < 12 && b < 12,
+        "rotated content missing: {r},{g},{b}"
+    );
+
+    // Where it was, and where the source's bottom half would have gone, is clean.
+    let (r, g, b) = rgb(&bytes, 30, 30);
+    assert!(
+        r < 8 && g < 8 && b < 8,
+        "content left at its old place: {r},{g},{b}"
+    );
+
+    let (r, g, b) = rgb(&bytes, 70, 20);
+    assert!(
+        r < 8 && g < 8 && b < 8,
+        "unrotated part appeared: {r},{g},{b}"
+    );
 }
 
 #[test]

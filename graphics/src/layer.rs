@@ -1,6 +1,6 @@
 //! Draw and stack layers of graphical primitives.
 use crate::core::renderer::Group;
-use crate::core::{Rectangle, Transformation};
+use crate::core::{Point, Rectangle, Transformation};
 
 /// A layer of graphical primitives.
 ///
@@ -54,6 +54,9 @@ pub struct LayerGroup {
     /// The bounds of the group, already transformed by the [`Transformation`]
     /// that was current when the group was created.
     pub bounds: Rectangle,
+    /// The bounds after the group's own transformation, in the same space as
+    /// [`bounds`](Self::bounds).
+    pub destination: Rectangle,
     /// The group this one is nested in, if any.
     pub parent: Option<usize>,
 }
@@ -178,10 +181,17 @@ impl<T: Layer> Stack<T> {
 
         let parent = self.active_groups.last().copied();
         let id = self.groups.len();
+        let bounds = bounds * self.transformation();
+        let destination = if effect.transform == Transformation::IDENTITY {
+            bounds
+        } else {
+            transformed_bounds(bounds, effect.transform)
+        };
 
         self.groups.push(LayerGroup {
             effect,
-            bounds: bounds * self.transformation(),
+            bounds,
+            destination,
             parent,
         });
 
@@ -393,5 +403,42 @@ impl<T: Layer> Stack<T> {
 impl<T: Layer> Default for Stack<T> {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+fn transformed_bounds(
+    bounds: Rectangle,
+    transformation: Transformation,
+) -> Rectangle {
+    let corners = [
+        Point::new(bounds.x, bounds.y),
+        Point::new(bounds.x + bounds.width, bounds.y),
+        Point::new(bounds.x, bounds.y + bounds.height),
+        Point::new(bounds.x + bounds.width, bounds.y + bounds.height),
+    ]
+    .map(|point| point * transformation);
+
+    let min_x = corners
+        .iter()
+        .map(|point| point.x)
+        .fold(f32::INFINITY, f32::min);
+    let min_y = corners
+        .iter()
+        .map(|point| point.y)
+        .fold(f32::INFINITY, f32::min);
+    let max_x = corners
+        .iter()
+        .map(|point| point.x)
+        .fold(f32::NEG_INFINITY, f32::max);
+    let max_y = corners
+        .iter()
+        .map(|point| point.y)
+        .fold(f32::NEG_INFINITY, f32::max);
+
+    Rectangle {
+        x: min_x,
+        y: min_y,
+        width: max_x - min_x,
+        height: max_y - min_y,
     }
 }

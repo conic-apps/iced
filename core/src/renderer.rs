@@ -134,6 +134,10 @@ pub struct Group {
     /// standard deviation of a Gaussian in logical pixels. `0.0` leaves the
     /// backdrop alone.
     pub backdrop_blur: f32,
+
+    /// A transformation applied to the whole flattened group when it is put
+    /// back, in logical pixels about the origin.
+    pub transform: Transformation,
 }
 
 impl Group {
@@ -147,6 +151,7 @@ impl Group {
             bottom_left: 0.0,
         },
         backdrop_blur: 0.0,
+        transform: Transformation::IDENTITY,
     };
 
     /// A group that is faded as a whole.
@@ -179,12 +184,19 @@ impl Group {
         Self { opacity, ..self }
     }
 
+    /// Applies a transformation to the whole flattened group when it is put
+    /// back, in logical pixels about the origin.
+    pub fn transformed(self, transform: Transformation) -> Self {
+        Self { transform, ..self }
+    }
+
     /// Whether the group looks exactly like its contents drawn on their own,
     /// so a renderer can skip isolating it.
     pub fn is_noop(&self) -> bool {
         self.opacity >= 1.0
             && self.backdrop_blur <= 0.0
             && self.border_radius == Radius::default()
+            && self.transform == Transformation::IDENTITY
     }
 }
 

@@ -1,4 +1,4 @@
-use crate::{Point, Rectangle, Size, Vector};
+use crate::{Point, Radians, Rectangle, Size, Vector};
 
 use glam::{Mat4, Vec3, Vec4};
 use std::ops::Mul;
@@ -29,6 +29,11 @@ impl Transformation {
     /// Creates a uniform scaling transformation.
     pub fn scale(scaling: f32) -> Self {
         Self(Mat4::from_scale(Vec3::new(scaling, scaling, 1.0)))
+    }
+
+    /// Creates a rotation transformation, in radians, positive clockwise.
+    pub fn rotate(rotation: impl Into<Radians>) -> Self {
+        Self(Mat4::from_rotation_z(f32::from(rotation.into())))
     }
 
     /// Returns the inverse of the [`Transformation`].

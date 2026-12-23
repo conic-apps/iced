@@ -995,7 +995,8 @@ impl Renderer {
             for &group in opens {
                 let depth = stack.len();
                 let bounds = groups[group].bounds * scale_factor;
-                let scissor = bounds
+                let destination = groups[group].destination * scale_factor;
+                let scissor = destination
                     .intersection(&physical_bounds)
                     .and_then(Rectangle::snap)
                     .filter(|rect| rect.width > 0 && rect.height > 0);
@@ -1219,6 +1220,7 @@ impl Renderer {
                     radii: [0.0; 4],
                     opacity: 1.0,
                     over_source: false,
+                    inverse: Transformation::IDENTITY,
                     scissor: full_scissor,
                 }],
             );
@@ -1249,6 +1251,9 @@ impl Renderer {
         let content = &views[open.depth + 1];
         let parent = &views[parent];
         let corner_radii = radii(open.effect.border_radius, scale_factor);
+        let inverse = Transformation::scale(scale_factor)
+            * open.effect.transform.inverse()
+            * Transformation::scale(1.0 / scale_factor);
         let full = Rectangle {
             x: 0.0,
             y: 0.0,
@@ -1333,6 +1338,7 @@ impl Renderer {
                         radii: corner_radii,
                         opacity: open.effect.opacity,
                         over_source: true,
+                        inverse,
                         scissor,
                     },
                     group::Draw {
@@ -1342,6 +1348,7 @@ impl Renderer {
                         radii: corner_radii,
                         opacity: open.effect.opacity,
                         over_source: false,
+                        inverse,
                         scissor,
                     },
                 ],
@@ -1362,6 +1369,7 @@ impl Renderer {
                 radii: corner_radii,
                 opacity: open.effect.opacity,
                 over_source: false,
+                inverse,
                 scissor,
             }],
         );

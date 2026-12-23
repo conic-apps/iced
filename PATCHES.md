@@ -9,9 +9,11 @@ centres its content.
 
 ## What the patch adds
 
-- `iced_core::renderer::Group` — `opacity`, `border_radius`, `backdrop_blur` —
-  and `Renderer::start_group` / `end_group` / `with_group` / `with_opacity` on
-  top of the existing layer methods.
+- `iced_core::renderer::Group` — `opacity`, `border_radius`, `backdrop_blur`,
+  `transform` — and `Renderer::start_group` / `end_group` / `with_group` /
+  `with_opacity` on top of the existing layer methods. `Transformation::rotate`
+  and a group transform let the wgpu compositor rotate and place a flattened
+  subtree as one picture.
 - `iced_graphics::layer`: `LayerGroup`, `GroupPlan`, `Stack::push_group` /
   `pop_group` / `groups` / `has_groups` / `group_plan`. A group takes a
   contiguous run of layers; `merge` never merges across group boundaries.

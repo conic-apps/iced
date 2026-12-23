@@ -9,7 +9,7 @@
 use bytemuck::{Pod, Zeroable};
 use std::borrow::Cow;
 
-use iced_graphics::core::Rectangle;
+use iced_graphics::core::{Rectangle, Transformation};
 
 /// The pipelines that composite groups and blur backdrops.
 #[derive(Debug, Clone)]
@@ -39,6 +39,8 @@ pub struct Draw<'a> {
     pub opacity: f32,
     /// Whether the texture spans `source_rect` rather than the whole target.
     pub over_source: bool,
+    /// Maps destination pixels back to the source pixels to sample.
+    pub inverse: Transformation,
     /// The part of the target the quad may touch, in its pixels.
     pub scissor: Rectangle<u32>,
 }
@@ -50,6 +52,7 @@ struct CompositeUniform {
     source: [f32; 4],
     radii: [f32; 4],
     params: [f32; 4],
+    inverse: [f32; 16],
 }
 
 #[repr(C)]
@@ -224,6 +227,7 @@ impl Pipeline {
                     0.0,
                     0.0,
                 ],
+                inverse: *draw.inverse.as_ref(),
             };
 
             let bind_group =
