@@ -198,6 +198,7 @@ half = "2.2"
 image = { version = "0.25", default-features = false }
 kamadak-exif = "0.6"
 kurbo = "0.10"
+libc = "0.2"
 lilt = "0.8"
 log = "0.4"
 lyon = "1.0"
@@ -234,7 +235,17 @@ web-sys = "0.3.69"
 web-time = "1.1"
 wgpu = { version = "27.0", default-features = false, features = ["std", "wgsl"] }
 window_clipboard = { version = "0.5", default-features = false }
+windows-sys = { version = "0.60", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Security",
+    "Win32_System_DataExchange",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+] }
 winit = { version = "0.30", default-features = false, features = ["rwh_06"] }
+zbus = "5"
 
 [workspace.lints.rust]
 rust_2018_idioms = { level = "deny", priority = -1 }

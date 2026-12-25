@@ -497,6 +497,8 @@ pub mod daemon;
 pub mod time;
 pub mod window;
 
+pub use iced_winit::single_instance;
+
 #[cfg(feature = "advanced")]
 pub mod advanced;
 

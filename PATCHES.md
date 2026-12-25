@@ -43,6 +43,11 @@ centres its content.
   length and a press scale, with 160ms hover and 120ms press animations.
 - `iced_widget::operation::scroll_to_animated`: eases a `Scrollable` towards
   the given offset instead of jumping (the smooth scroll-to path).
+- `iced::single_instance` (in `iced_winit`): claims a platform single-instance
+  role from an application id — a D-Bus well-known name on Linux, a UDS socket
+  on macOS, a named mutex and hidden message window on Windows — and hands
+  later launches' command lines to the primary through
+  `SingleInstance::next_launch`.
 
 Renderer backends that do not implement the new methods (tiny-skia) ignore
 groups and draw their contents as if the group were not there.
@@ -59,6 +64,16 @@ launcher-specific compositions — reveal and slide-in overlays, text-width
 wrapping and the CSS ease motion token — stay under `app/src/graphics`.
 `cubic_bezier` lives in `iced_core::animation` so the fork's `Animate` default
 curve and the launcher's motion token share one solver.
+
+## Single instance
+
+The single-instance guard is a generic iced capability rather than a launcher
+dependency: the application id is passed to `try_acquire`, so nothing in the
+fork names the launcher, and the launcher uses it through
+`iced::single_instance`. A backend failure that is not contention logs and lets
+the launch continue, so an application still starts on a machine where the
+session bus or socket is unavailable. Reports arrive on whichever thread the
+backend uses, so UI work has to hop to the event loop.
 
 ## The button cursor and centring
 

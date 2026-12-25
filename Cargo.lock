@@ -1985,6 +1985,7 @@ version = "0.14.1"
 dependencies = [
  "iced_debug",
  "iced_program",
+ "libc",
  "log",
  "mundy",
  "rustc-hash 2.1.1",
@@ -1994,7 +1995,9 @@ dependencies = [
  "wasm-bindgen-futures",
  "web-sys",
  "window_clipboard",
+ "windows-sys 0.60.2",
  "winit",
+ "zbus",
 ]
 
 [[package]]

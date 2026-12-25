@@ -22,7 +22,7 @@ rules, design system and migration notes live in the launcher repository under
 | `widget/` | Built-in widgets and Conic's generic wrappers (`Animate`, `Scaled`, ...) |
 | `wgpu/` | GPU renderer, including Conic's groups, backdrop blur and Metal resize presentation |
 | `tiny_skia/` | Software renderer fallback |
-| `winit/` | `winit` shell and event loop |
+| `winit/` | `winit` shell, event loop and single-instance guard |
 | `futures/` | Executors, streams and subscriptions |
 | `program/`, `debug/`, `devtools/`, `tester/`, `test/`, `selector/`, `highlighter/`, `beacon/` | Supporting crates used by the runtime and tooling |
 

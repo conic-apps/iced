@@ -25,6 +25,7 @@ pub mod conversion;
 
 mod error;
 mod proxy;
+pub mod single_instance;
 mod window;
 
 pub use clipboard::Clipboard;
