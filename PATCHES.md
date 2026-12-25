@@ -32,7 +32,7 @@ centres its content.
   the `iced_widget` root.
 - `iced_widget::button`: keeps the arrow cursor on hover and centres its
   content inside the padded box.
-- `iced_widget::scrollable`: follows the launcher's Slint `ScrollView`:
+- `iced_widget::scrollable`: follows the launcher's `ScrollView` design:
   line-based wheel input (`ScrollDelta::Lines`) accumulates into a target and
   eases towards it by Lenis' frame-time-scaled lerp (`0.16` per 60Hz frame),
   while precise deltas (`ScrollDelta::Pixels`, trackpad and momentum) move the
@@ -42,7 +42,7 @@ centres its content.
   along-axis insets, a cross-axis inset, a hover thickness, a minimum thumb
   length and a press scale, with 160ms hover and 120ms press animations.
 - `iced_widget::operation::scroll_to_animated`: eases a `Scrollable` towards
-  the given offset instead of jumping (the Slint `scroll-to(…, smooth)` path).
+  the given offset instead of jumping (the smooth scroll-to path).
 
 Renderer backends that do not implement the new methods (tiny-skia) ignore
 groups and draw their contents as if the group were not there.

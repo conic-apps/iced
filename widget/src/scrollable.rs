@@ -3255,7 +3255,7 @@ mod tests {
     }
 
     #[test]
-    fn a_vertical_scrollbar_uses_the_slint_geometry() {
+    fn a_vertical_scrollbar_uses_the_design_geometry() {
         let state = State::default();
         let direction = Direction::Vertical(
             Scrollbar::new()
