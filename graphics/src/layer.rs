@@ -181,16 +181,16 @@ impl<T: Layer> Stack<T> {
 
         let parent = self.active_groups.last().copied();
         let id = self.groups.len();
-        let bounds = bounds * self.transformation();
+        let transformed = bounds * self.transformation();
         let destination = if effect.transform == Transformation::IDENTITY {
-            bounds
+            transformed
         } else {
-            transformed_bounds(bounds, effect.transform)
+            transformed_bounds(transformed, effect.transform)
         };
 
         self.groups.push(LayerGroup {
             effect,
-            bounds,
+            bounds: transformed,
             destination,
             parent,
         });
@@ -198,6 +198,8 @@ impl<T: Layer> Stack<T> {
         // The group has to be active before the clip, so that the layer the
         // clip creates belongs to it.
         self.active_groups.push(id);
+        // `push_clip` applies the current transformation itself, so pass the
+        // original bounds rather than the already-transformed copy.
         self.push_clip(bounds);
         self.group_recorded.push(true);
     }
@@ -440,5 +442,68 @@ fn transformed_bounds(
         y: min_y,
         width: max_x - min_x,
         height: max_y - min_y,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::Size;
+
+    #[derive(Debug, Default)]
+    struct TestLayer {
+        bounds: Rectangle,
+    }
+
+    impl Layer for TestLayer {
+        fn with_bounds(bounds: Rectangle) -> Self {
+            Self { bounds }
+        }
+
+        fn bounds(&self) -> Rectangle {
+            self.bounds
+        }
+
+        fn flush(&mut self) {}
+
+        fn resize(&mut self, bounds: Rectangle) {
+            self.bounds = bounds;
+        }
+
+        fn reset(&mut self) {
+            self.bounds = Rectangle::default();
+        }
+
+        fn start(&self) -> usize {
+            0
+        }
+
+        fn end(&self) -> usize {
+            0
+        }
+
+        fn merge(&mut self, _layer: &mut Self) {}
+    }
+
+    #[test]
+    fn push_group_transforms_clip_bounds_once() {
+        let mut stack = Stack::<TestLayer>::new();
+        let viewport = Rectangle::with_size(Size::new(800.0, 600.0));
+        stack.reset(viewport);
+
+        stack.push_transformation(Transformation::translate(0.0, -150.0));
+        stack.push_group(
+            Group::opacity(0.5),
+            Rectangle::new(Point::new(40.0, 300.0), Size::new(200.0, 120.0)),
+        );
+
+        let expected =
+            Rectangle::new(Point::new(40.0, 150.0), Size::new(200.0, 120.0));
+        assert_eq!(stack.groups()[0].bounds, expected);
+        assert_eq!(stack.groups()[0].destination, expected);
+        assert_eq!(stack.current_mut().0.bounds(), expected);
+
+        stack.pop_group();
+        stack.pop_transformation();
     }
 }
