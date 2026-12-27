@@ -31,6 +31,27 @@ pub enum Event {
         /// The scroll movement.
         delta: ScrollDelta,
     },
+
+    /// A touchpad pinch-to-zoom gesture.
+    PinchGesture {
+        /// Incremental magnification delta: positive zooms in, negative zooms out.
+        delta: f32,
+        /// Lifecycle phase of the gesture.
+        phase: PinchPhase,
+    },
+}
+
+/// The lifecycle phase of a [`Event::PinchGesture`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PinchPhase {
+    /// The gesture began.
+    Started,
+    /// The gesture updated.
+    Moved,
+    /// The gesture finished normally.
+    Ended,
+    /// The gesture was interrupted or cancelled.
+    Cancelled,
 }
 
 /// A scroll movement.

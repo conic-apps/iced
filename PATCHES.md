@@ -53,6 +53,9 @@ centres its content.
   on macOS, a named mutex and hidden message window on Windows — and hands
   later launches' command lines to the primary through
   `SingleInstance::next_launch`.
+- `iced_core::mouse::Event::PinchGesture` / `PinchPhase` (forwarded from
+  `winit::event::WindowEvent::PinchGesture` in `iced_winit`): delivers trackpad
+  magnification gestures to widgets.
 
 Renderer backends that do not implement the new methods (tiny-skia) ignore
 groups and draw their contents as if the group were not there.

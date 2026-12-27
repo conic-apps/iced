@@ -231,6 +231,21 @@ pub fn window_event(
                 }))
             }
         },
+        WindowEvent::PinchGesture { delta, phase, .. } => {
+            let phase = match phase {
+                winit::event::TouchPhase::Started => mouse::PinchPhase::Started,
+                winit::event::TouchPhase::Moved => mouse::PinchPhase::Moved,
+                winit::event::TouchPhase::Ended => mouse::PinchPhase::Ended,
+                winit::event::TouchPhase::Cancelled => {
+                    mouse::PinchPhase::Cancelled
+                }
+            };
+
+            Some(Event::Mouse(mouse::Event::PinchGesture {
+                delta: if delta.is_finite() { delta as f32 } else { 0.0 },
+                phase,
+            }))
+        }
         // Ignore keyboard presses/releases during window focus/unfocus
         WindowEvent::KeyboardInput { is_synthetic, .. } if is_synthetic => None,
         WindowEvent::KeyboardInput { event, .. } => Some(Event::Keyboard({
