@@ -28,7 +28,7 @@ impl Cache {
     /// Allocates a text [`Entry`] if it is not already present in the [`Cache`].
     pub fn allocate(
         &mut self,
-        font_system: &mut cosmic_text::FontSystem,
+        font_system: &mut text::FontSystem,
         key: Key<'_>,
     ) -> (KeyHash, &mut Entry) {
         let hash = key.hash(FxHasher::default());
@@ -40,6 +40,9 @@ impl Cache {
         }
 
         if let hash_map::Entry::Vacant(entry) = self.entries.entry(hash) {
+            let shaping =
+                font_system.resolve_shaping(key.shaping, key.content, key.font);
+            let font_system = font_system.raw();
             let metrics = cosmic_text::Metrics::new(
                 key.size,
                 key.line_height.max(f32::MIN_POSITIVE),
@@ -55,7 +58,7 @@ impl Cache {
                 font_system,
                 key.content,
                 &text::to_attributes(key.font),
-                text::to_shaping(key.shaping, key.content),
+                shaping,
                 None,
             );
 

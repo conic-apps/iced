@@ -128,6 +128,7 @@ pub fn font_system() -> &'static RwLock<FontSystem> {
                 )),
             ]),
             loaded_fonts: HashSet::new(),
+            variable_weights: Vec::new(),
             version: Version::default(),
         })
     })
@@ -137,7 +138,15 @@ pub fn font_system() -> &'static RwLock<FontSystem> {
 pub struct FontSystem {
     raw: cosmic_text::FontSystem,
     loaded_fonts: HashSet<usize>,
+    variable_weights: Vec<VariableWeight>,
     version: Version,
+}
+
+struct VariableWeight {
+    family: String,
+    style: cosmic_text::Style,
+    stretch: cosmic_text::Stretch,
+    default_weight: f32,
 }
 
 impl FontSystem {
@@ -156,9 +165,12 @@ impl FontSystem {
             }
         }
 
-        let _ = self.raw.db_mut().load_font_source(
-            cosmic_text::fontdb::Source::Binary(Arc::new(bytes.into_owned())),
+        let data: Arc<dyn AsRef<[u8]> + Send + Sync> = Arc::new(bytes);
+        let ids = self.raw.db_mut().load_font_source(
+            cosmic_text::fontdb::Source::Binary(Arc::clone(&data)),
         );
+
+        self.register_variable_weights(&ids, data.as_ref().as_ref());
 
         self.version = Version(self.version.0 + 1);
     }
@@ -168,6 +180,132 @@ impl FontSystem {
     /// Loading a font will increase the version of a [`FontSystem`].
     pub fn version(&self) -> Version {
         self.version
+    }
+
+    /// Resolves the [`cosmic_text::Shaping`] strategy for `text` rendered with
+    /// `font`, promoting variable fonts at non-default weights to
+    /// [`cosmic_text::Shaping::Advanced`] so `cosmic-text` applies `wght`
+    /// variation metrics instead of `shape_skip`'s unvaried advances.
+    pub(crate) fn resolve_shaping(
+        &self,
+        shaping: Shaping,
+        text: &str,
+        font: Font,
+    ) -> cosmic_text::Shaping {
+        let resolved = to_shaping(shaping, text);
+
+        if resolved == cosmic_text::Shaping::Basic
+            && self.uses_non_default_variable_weight(font)
+        {
+            cosmic_text::Shaping::Advanced
+        } else {
+            resolved
+        }
+    }
+
+    fn uses_non_default_variable_weight(&self, font: Font) -> bool {
+        if self.variable_weights.is_empty() {
+            return false;
+        }
+
+        let family = to_family(font.family);
+        let family_name = self.raw.db().family_name(&family);
+        let style = to_style(font.style);
+        let stretch = to_stretch(font.stretch);
+        let weight = f32::from(to_weight(font.weight).0);
+
+        self.variable_weights.iter().any(|entry| {
+            entry.style == style
+                && entry.stretch == stretch
+                && entry.family.eq_ignore_ascii_case(family_name)
+                && (entry.default_weight - weight).abs() > f32::EPSILON
+        })
+    }
+
+    /// Registers `fontdb` face entries for every CSS weight stop covered by a
+    /// loaded variable font's `wght` axis.
+    ///
+    /// `fontdb` only reads `OS/2.usWeightClass`, so a variable font is
+    /// registered under a single static weight. `cosmic-text`'s
+    /// `FontFallbackIter::default_font_match_key` requires
+    /// `font_weight_diff == 0`, which causes every other weight of the family
+    /// to fall back to a system font even though `cosmic-text` already applies
+    /// the `wght` axis during shaping and rasterization.
+    fn register_variable_weights(
+        &mut self,
+        ids: &[cosmic_text::fontdb::ID],
+        data: &[u8],
+    ) {
+        use cosmic_text::skrifa::{FontRef, MetadataProvider as _, Tag};
+
+        const WEIGHTS: [u16; 9] = [100, 200, 300, 400, 500, 600, 700, 800, 900];
+        const WGHT: Tag = Tag::new(b"wght");
+
+        for &id in ids {
+            let Some(face) = self.raw.db().face(id).cloned() else {
+                continue;
+            };
+
+            let Ok(font_ref) = FontRef::from_index(data, face.index) else {
+                continue;
+            };
+
+            let Some(wght) =
+                font_ref.axes().iter().find(|axis| axis.tag() == WGHT)
+            else {
+                continue;
+            };
+
+            let min = wght.min_value();
+            let max = wght.max_value();
+            let default_weight = wght.default_value();
+
+            for (family, _) in &face.families {
+                let already_tracked =
+                    self.variable_weights.iter().any(|entry| {
+                        entry.style == face.style
+                            && entry.stretch == face.stretch
+                            && entry.family.eq_ignore_ascii_case(family)
+                    });
+
+                if !already_tracked {
+                    self.variable_weights.push(VariableWeight {
+                        family: family.clone(),
+                        style: face.style,
+                        stretch: face.stretch,
+                        default_weight,
+                    });
+                }
+            }
+
+            for weight in WEIGHTS {
+                let value = f32::from(weight);
+
+                if value < min || value > max || weight == face.weight.0 {
+                    continue;
+                }
+
+                let target = cosmic_text::Weight(weight);
+                let exists = self.raw.db().faces().any(|existing| {
+                    existing.style == face.style
+                        && existing.stretch == face.stretch
+                        && existing.weight == target
+                        && existing.families.iter().any(|(a, _)| {
+                            face.families
+                                .iter()
+                                .any(|(b, _)| a.eq_ignore_ascii_case(b))
+                        })
+                });
+
+                if exists {
+                    continue;
+                }
+
+                let mut variant = face.clone();
+                variant.weight = target;
+                let _ = self.raw.db_mut().push_face_info(variant);
+            }
+        }
     }
 }
 

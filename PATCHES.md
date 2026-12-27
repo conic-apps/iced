@@ -43,6 +43,11 @@ centres its content.
   length and a press scale, with 160ms hover and 120ms press animations.
 - `iced_widget::operation::scroll_to_animated`: eases a `Scrollable` towards
   the given offset instead of jumping (the smooth scroll-to path).
+- `iced_graphics::text`: `FontSystem::load_font` registers `fontdb` entries for
+  each CSS weight stop covered by a variable font's `wght` axis, and promotes
+  non-default weights of those variable families to `Shaping::Advanced` so
+  `cosmic-text` matches the family instead of falling back and applies varied
+  glyph advances.
 - `iced::single_instance` (in `iced_winit`): claims a platform single-instance
   role from an application id — a D-Bus well-known name on Linux, a UDS socket
   on macOS, a named mutex and hidden message window on Windows — and hands

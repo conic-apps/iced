@@ -84,11 +84,14 @@ impl core::text::Paragraph for Paragraph {
 
         buffer.set_wrap(font_system.raw(), text::to_wrap(text.wrapping));
 
+        let shaping =
+            font_system.resolve_shaping(text.shaping, text.content, text.font);
+
         buffer.set_text(
             font_system.raw(),
             text.content,
             &text::to_attributes(text.font),
-            text::to_shaping(text.shaping, text.content),
+            shaping,
             None,
         );
 

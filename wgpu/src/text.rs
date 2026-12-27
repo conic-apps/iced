@@ -453,7 +453,6 @@ fn prepare(
     layer_transformation: Transformation,
 ) -> Result<(), cryoglyph::PrepareError> {
     let mut font_system = font_system().write().expect("Write font system");
-    let font_system = font_system.raw();
 
     enum Allocation {
         Paragraph(Paragraph),
@@ -482,7 +481,7 @@ fn prepare(
                 ..
             } => {
                 let (key, _) = buffer_cache.allocate(
-                    font_system,
+                    &mut font_system,
                     text_cache::Key {
                         content,
                         size: f32::from(*size),
@@ -639,7 +638,7 @@ fn prepare(
         device,
         queue,
         encoder,
-        font_system,
+        font_system.raw(),
         atlas,
         viewport,
         text_areas,
