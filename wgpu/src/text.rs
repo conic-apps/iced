@@ -1,10 +1,14 @@
+mod atlas;
+
 use crate::core::alignment;
 use crate::core::text::Alignment;
 use crate::core::{Rectangle, Size, Transformation};
 use crate::graphics::cache;
 use crate::graphics::color;
 use crate::graphics::text::cache::{self as text_cache, Cache as BufferCache};
-use crate::graphics::text::{Editor, Paragraph, font_system, to_color};
+use crate::graphics::text::{
+    Editor, Paragraph, Rasterizer, cosmic_text, font_system, to_color,
+};
 
 use rustc_hash::FxHashMap;
 use std::collections::hash_map;
@@ -13,10 +17,10 @@ use std::sync::{self, Arc, RwLock};
 
 pub use crate::graphics::Text;
 
-const COLOR_MODE: cryoglyph::ColorMode = if color::GAMMA_CORRECTION {
-    cryoglyph::ColorMode::Accurate
+const COLOR_MODE: atlas::ColorMode = if color::GAMMA_CORRECTION {
+    atlas::ColorMode::Accurate
 } else {
-    cryoglyph::ColorMode::Web
+    atlas::ColorMode::Web
 };
 
 pub type Batch = Vec<Item>;
@@ -71,7 +75,7 @@ impl Cache {
 }
 
 struct Upload {
-    renderer: cryoglyph::TextRenderer,
+    renderer: atlas::TextRenderer,
     buffer_cache: BufferCache,
     transformation: Transformation,
     version: usize,
@@ -87,14 +91,14 @@ pub struct Storage {
 }
 
 struct Group {
-    atlas: cryoglyph::TextAtlas,
+    atlas: atlas::TextAtlas,
     version: usize,
     should_trim: bool,
-    handle: Arc<()>, // Keeps track of active uploads
+    handle: Arc<()>,
 }
 
 impl Storage {
-    fn get(&self, cache: &Cache) -> Option<(&cryoglyph::TextAtlas, &Upload)> {
+    fn get(&self, cache: &Cache) -> Option<(&atlas::TextAtlas, &Upload)> {
         if cache.text.is_empty() {
             return None;
         }
@@ -105,17 +109,19 @@ impl Storage {
             .zip(self.uploads.get(&cache.id))
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn prepare(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        viewport: &cryoglyph::Viewport,
+        viewport: &atlas::Viewport,
         encoder: &mut wgpu::CommandEncoder,
         format: wgpu::TextureFormat,
-        state: &cryoglyph::Cache,
+        state: &atlas::Cache,
         cache: &Cache,
         new_transformation: Transformation,
         bounds: Rectangle,
+        rasterizer: &mut Rasterizer,
     ) {
         let group_count = self.groups.len();
 
@@ -127,8 +133,8 @@ impl Storage {
             );
 
             Group {
-                atlas: cryoglyph::TextAtlas::with_color_mode(
-                    device, queue, state, format, COLOR_MODE,
+                atlas: atlas::TextAtlas::with_color_mode(
+                    device, state, format, COLOR_MODE,
                 ),
                 version: 0,
                 should_trim: false,
@@ -156,10 +162,10 @@ impl Storage {
                             &cache.text,
                             bounds,
                             new_transformation,
+                            rasterizer,
                         );
                     }
 
-                    // Only trim if glyphs have changed
                     group.should_trim =
                         group.should_trim || upload.version != cache.version;
 
@@ -172,7 +178,7 @@ impl Storage {
                 }
             }
             hash_map::Entry::Vacant(entry) => {
-                let mut renderer = cryoglyph::TextRenderer::new(
+                let mut renderer = atlas::TextRenderer::new(
                     &mut group.atlas,
                     device,
                     wgpu::MultisampleState::default(),
@@ -193,6 +199,7 @@ impl Storage {
                         &cache.text,
                         bounds,
                         new_transformation,
+                        rasterizer,
                     );
                 }
 
@@ -236,9 +243,6 @@ impl Storage {
                 group.atlas.trim();
                 group.should_trim = false;
 
-                // We only need to worry about glyph fighting
-                // when the atlas may be shared by multiple
-                // uploads.
                 if !id.is_singleton() {
                     log::debug!(
                         "Invalidating text atlas: {id:?} \
@@ -254,13 +258,13 @@ impl Storage {
     }
 }
 
-pub struct Viewport(cryoglyph::Viewport);
+pub struct Viewport(atlas::Viewport);
 
 impl Viewport {
     pub fn update(&mut self, queue: &wgpu::Queue, resolution: Size<u32>) {
         self.0.update(
             queue,
-            cryoglyph::Resolution {
+            atlas::Resolution {
                 width: resolution.width,
                 height: resolution.height,
             },
@@ -271,19 +275,19 @@ impl Viewport {
 #[derive(Clone)]
 pub struct Pipeline {
     format: wgpu::TextureFormat,
-    cache: cryoglyph::Cache,
-    atlas: Arc<RwLock<cryoglyph::TextAtlas>>,
+    cache: atlas::Cache,
+    atlas: Arc<RwLock<atlas::TextAtlas>>,
 }
 
 impl Pipeline {
     pub fn new(
         device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        _queue: &wgpu::Queue,
         format: wgpu::TextureFormat,
     ) -> Self {
-        let cache = cryoglyph::Cache::new(device);
-        let atlas = cryoglyph::TextAtlas::with_color_mode(
-            device, queue, &cache, format, COLOR_MODE,
+        let cache = atlas::Cache::new(device);
+        let atlas = atlas::TextAtlas::with_color_mode(
+            device, &cache, format, COLOR_MODE,
         );
 
         Pipeline {
@@ -294,7 +298,7 @@ impl Pipeline {
     }
 
     pub fn create_viewport(&self, device: &wgpu::Device) -> Viewport {
-        Viewport(cryoglyph::Viewport::new(device, &self.cache))
+        Viewport(atlas::Viewport::new(device, &self.cache))
     }
 
     pub fn trim(&self) {
@@ -304,10 +308,11 @@ impl Pipeline {
 
 #[derive(Default)]
 pub struct State {
-    renderers: Vec<cryoglyph::TextRenderer>,
+    renderers: Vec<atlas::TextRenderer>,
     prepare_layer: usize,
     cache: BufferCache,
     storage: Storage,
+    rasterizer: Rasterizer,
 }
 
 impl State {
@@ -315,6 +320,7 @@ impl State {
         Self::default()
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn prepare(
         &mut self,
         pipeline: &Pipeline,
@@ -335,7 +341,7 @@ impl State {
                     text,
                 } => {
                     if self.renderers.len() <= self.prepare_layer {
-                        self.renderers.push(cryoglyph::TextRenderer::new(
+                        self.renderers.push(atlas::TextRenderer::new(
                             &mut atlas,
                             device,
                             wgpu::MultisampleState::default(),
@@ -355,17 +361,14 @@ impl State {
                         text,
                         layer_bounds * layer_transformation,
                         layer_transformation * *transformation,
+                        &mut self.rasterizer,
                     );
 
                     match result {
                         Ok(()) => {
                             self.prepare_layer += 1;
                         }
-                        Err(cryoglyph::PrepareError::AtlasFull) => {
-                            // If the atlas cannot grow, then all bets are off.
-                            // Instead of panicking, we will just pray that the result
-                            // will be somewhat readable...
-                        }
+                        Err(atlas::PrepareError::AtlasFull) => {}
                     }
                 }
                 Item::Cached {
@@ -382,6 +385,7 @@ impl State {
                         cache,
                         layer_transformation * *transformation,
                         layer_bounds * layer_transformation,
+                        &mut self.rasterizer,
                     );
                 }
             }
@@ -411,19 +415,12 @@ impl State {
             match item {
                 Item::Group { .. } => {
                     let renderer = &self.renderers[start + layer_count];
-
-                    renderer
-                        .render(&atlas, &viewport.0, render_pass)
-                        .expect("Render text");
-
+                    renderer.render(&atlas, &viewport.0, render_pass);
                     layer_count += 1;
                 }
                 Item::Cached { cache, .. } => {
                     if let Some((atlas, upload)) = self.storage.get(cache) {
-                        upload
-                            .renderer
-                            .render(atlas, &viewport.0, render_pass)
-                            .expect("Render cached text");
+                        upload.renderer.render(atlas, &viewport.0, render_pass);
                     }
                 }
             }
@@ -440,25 +437,27 @@ impl State {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn prepare(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
-    viewport: &cryoglyph::Viewport,
+    viewport: &atlas::Viewport,
     encoder: &mut wgpu::CommandEncoder,
-    renderer: &mut cryoglyph::TextRenderer,
-    atlas: &mut cryoglyph::TextAtlas,
+    renderer: &mut atlas::TextRenderer,
+    atlas: &mut atlas::TextAtlas,
     buffer_cache: &mut BufferCache,
     sections: &[Text],
     layer_bounds: Rectangle,
     layer_transformation: Transformation,
-) -> Result<(), cryoglyph::PrepareError> {
+    rasterizer: &mut Rasterizer,
+) -> Result<(), atlas::PrepareError> {
     let mut font_system = font_system().write().expect("Write font system");
 
     enum Allocation {
         Paragraph(Paragraph),
         Editor(Editor),
         Cache(text_cache::KeyHash),
-        Raw(Arc<cryoglyph::Buffer>),
+        Raw(Arc<cosmic_text::Buffer>),
     }
 
     let allocations: Vec<_> = sections
@@ -617,13 +616,13 @@ fn prepare(
                 &(clip_bounds * transformation * layer_transformation),
             )?;
 
-            Some(cryoglyph::TextArea {
+            Some(atlas::TextArea {
                 buffer,
                 left: position.x,
                 top: position.y,
                 scale: transformation.scale_factor()
                     * layer_transformation.scale_factor(),
-                bounds: cryoglyph::TextBounds {
+                bounds: atlas::TextBounds {
                     left: clip_bounds.x.round() as i32,
                     top: clip_bounds.y.round() as i32,
                     right: (clip_bounds.x + clip_bounds.width).round() as i32,
@@ -642,6 +641,6 @@ fn prepare(
         atlas,
         viewport,
         text_areas,
-        &mut cryoglyph::SwashCache::new(),
+        rasterizer,
     )
 }

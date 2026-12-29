@@ -2,10 +2,12 @@
 pub mod cache;
 pub mod editor;
 pub mod paragraph;
+pub mod rasterizer;
 
 pub use cache::Cache;
 pub use editor::Editor;
 pub use paragraph::Paragraph;
+pub use rasterizer::{MaskGamma, Rasterizer};
 
 pub use cosmic_text;
 

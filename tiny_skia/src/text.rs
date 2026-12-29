@@ -5,6 +5,7 @@ use crate::graphics::text::cache::{self, Cache};
 use crate::graphics::text::editor;
 use crate::graphics::text::font_system;
 use crate::graphics::text::paragraph;
+use crate::graphics::text::{MaskGamma, Rasterizer};
 
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::borrow::Cow;
@@ -15,6 +16,7 @@ use std::collections::hash_map;
 pub struct Pipeline {
     glyph_cache: GlyphCache,
     cache: RefCell<Cache>,
+    rasterizer: Rasterizer,
 }
 
 impl Pipeline {
@@ -22,6 +24,7 @@ impl Pipeline {
         Pipeline {
             glyph_cache: GlyphCache::new(),
             cache: RefCell::new(Cache::new()),
+            rasterizer: Rasterizer::new(),
         }
     }
 
@@ -54,6 +57,7 @@ impl Pipeline {
         draw(
             font_system.raw(),
             &mut self.glyph_cache,
+            &mut self.rasterizer,
             paragraph.buffer(),
             position,
             color,
@@ -81,6 +85,7 @@ impl Pipeline {
         draw(
             font_system.raw(),
             &mut self.glyph_cache,
+            &mut self.rasterizer,
             editor.buffer(),
             position,
             color,
@@ -141,6 +146,7 @@ impl Pipeline {
         draw(
             font_system.raw(),
             &mut self.glyph_cache,
+            &mut self.rasterizer,
             &entry.buffer,
             Point::new(x, y),
             color,
@@ -164,6 +170,7 @@ impl Pipeline {
         draw(
             font_system.raw(),
             &mut self.glyph_cache,
+            &mut self.rasterizer,
             buffer,
             position,
             color,
@@ -182,6 +189,7 @@ impl Pipeline {
 fn draw(
     font_system: &mut cosmic_text::FontSystem,
     glyph_cache: &mut GlyphCache,
+    rasterizer: &mut Rasterizer,
     buffer: &cosmic_text::Buffer,
     position: Point,
     color: Color,
@@ -190,8 +198,6 @@ fn draw(
     transformation: Transformation,
 ) {
     let position = position * transformation;
-
-    let mut swash = cosmic_text::SwashCache::new();
 
     for run in buffer.layout_runs() {
         for glyph in run.glyphs {
@@ -204,7 +210,7 @@ fn draw(
                 physical_glyph.cache_key,
                 glyph.color_opt.map(from_color).unwrap_or(color),
                 font_system,
-                &mut swash,
+                rasterizer,
             ) {
                 let pixmap = tiny_skia::PixmapRef::from_bytes(
                     buffer,
@@ -266,14 +272,13 @@ impl GlyphCache {
         cache_key: cosmic_text::CacheKey,
         color: Color,
         font_system: &mut cosmic_text::FontSystem,
-        swash: &mut cosmic_text::SwashCache,
+        rasterizer: &mut Rasterizer,
     ) -> Option<(&[u8], cosmic_text::Placement)> {
         let [r, g, b, _a] = color.into_rgba8();
         let key = (cache_key, [r, g, b]);
 
         if let hash_map::Entry::Vacant(entry) = self.entries.entry(key) {
-            // TODO: Outline support
-            let image = swash.get_image_uncached(font_system, cache_key)?;
+            let image = rasterizer.rasterize(font_system, cache_key)?;
 
             let glyph_size = image.placement.width as usize
                 * image.placement.height as usize;
@@ -286,20 +291,25 @@ impl GlyphCache {
 
             match image.content {
                 cosmic_text::SwashContent::Mask => {
+                    let mask_gamma = MaskGamma::platform();
+                    let luma = MaskGamma::srgb_luminance(
+                        f32::from(r) / 255.0,
+                        f32::from(g) / 255.0,
+                        f32::from(b) / 255.0,
+                    );
                     let mut i = 0;
-
-                    // TODO: Blend alpha
 
                     for _y in 0..image.placement.height {
                         for _x in 0..image.placement.width {
+                            let adjusted = mask_gamma.adjust_coverage(
+                                f32::from(image.data[i]) / 255.0,
+                                luma,
+                            );
+                            let alpha = (adjusted * 255.0).round() as u8;
+
                             buffer[i] = bytemuck::cast(
-                                tiny_skia::ColorU8::from_rgba(
-                                    b,
-                                    g,
-                                    r,
-                                    image.data[i],
-                                )
-                                .premultiply(),
+                                tiny_skia::ColorU8::from_rgba(b, g, r, alpha)
+                                    .premultiply(),
                             );
 
                             i += 1;

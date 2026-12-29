@@ -48,6 +48,13 @@ centres its content.
   non-default weights of those variable families to `Shaping::Advanced` so
   `cosmic-text` matches the family instead of falling back and applies varied
   glyph advances.
+- `iced_graphics::text::rasterizer` & `iced_wgpu::text` / `iced_tiny_skia::text`:
+  monochrome glyphs are rasterized through each platform's native scaler
+  (CoreText + CoreGraphics font smoothing on macOS, DirectWrite on Windows,
+  dynamically loaded FreeType on Linux) with `swash` retained for color glyphs
+  and fallback; `iced_wgpu` inlines its text atlas/shader pipeline to apply
+  Skia-equivalent luminance-aware mask gamma and contrast correction in
+  `shader/text.wgsl`.
 - `iced::single_instance` (in `iced_winit`): claims a platform single-instance
   role from an application id — a D-Bus well-known name on Linux, a UDS socket
   on macOS, a named mutex and hidden message window on Windows — and hands
