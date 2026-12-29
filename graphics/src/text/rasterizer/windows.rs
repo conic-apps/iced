@@ -15,7 +15,7 @@ use windows::Win32::Graphics::DirectWrite::{
     DWRITE_GRID_FIT_MODE_DISABLED, DWRITE_MATRIX,
     DWRITE_MEASURING_MODE_NATURAL, DWRITE_RENDERING_MODE1_NATURAL_SYMMETRIC,
     DWRITE_TEXT_ANTIALIAS_MODE_GRAYSCALE, DWRITE_TEXTURE_CLEARTYPE_3x1,
-    DWriteCreateFactory, IDWriteFactory5, IDWriteFontFace, IDWriteFontFile,
+    DWriteCreateFactory, IDWriteFactory6, IDWriteFontFace, IDWriteFontFile,
     IDWriteInMemoryFontFileLoader,
 };
 use windows::core::Interface;
@@ -46,7 +46,7 @@ struct FaceKey {
 
 /// DirectWrite glyph rasterizer matching Skia's Windows backend.
 pub(crate) struct DirectWriteRasterizer {
-    factory: Option<IDWriteFactory5>,
+    factory: Option<IDWriteFactory6>,
     loader: Option<IDWriteInMemoryFontFileLoader>,
     files: FxHashMap<fontdb::ID, Option<LoadedFontFile>>,
     faces: FxHashMap<FaceKey, Option<IDWriteFontFace>>,
@@ -294,11 +294,11 @@ impl Drop for DirectWriteRasterizer {
 }
 
 fn init_directwrite() -> (
-    Option<IDWriteFactory5>,
+    Option<IDWriteFactory6>,
     Option<IDWriteInMemoryFontFileLoader>,
 ) {
     let Ok(factory) = (unsafe {
-        DWriteCreateFactory::<IDWriteFactory5>(DWRITE_FACTORY_TYPE_SHARED)
+        DWriteCreateFactory::<IDWriteFactory6>(DWRITE_FACTORY_TYPE_SHARED)
     }) else {
         return (None, None);
     };
