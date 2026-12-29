@@ -14,7 +14,7 @@ use windows::Win32::Graphics::DirectWrite::{
     DWRITE_GLYPH_RUN, DWRITE_GRID_FIT_MODE_DEFAULT,
     DWRITE_GRID_FIT_MODE_DISABLED, DWRITE_MATRIX,
     DWRITE_MEASURING_MODE_NATURAL, DWRITE_RENDERING_MODE1_NATURAL_SYMMETRIC,
-    DWRITE_TEXT_ANTIALIAS_MODE_GRAYSCALE, DWRITE_TEXTURE_CLEARTYPE_3x1,
+    DWRITE_TEXT_ANTIALIAS_MODE_GRAYSCALE, DWRITE_TEXTURE_ALIASED_1x1,
     DWriteCreateFactory, IDWriteFactory6, IDWriteFontFace, IDWriteFontFile,
     IDWriteInMemoryFontFileLoader,
 };
@@ -50,7 +50,6 @@ pub(crate) struct DirectWriteRasterizer {
     loader: Option<IDWriteInMemoryFontFileLoader>,
     files: FxHashMap<fontdb::ID, Option<LoadedFontFile>>,
     faces: FxHashMap<FaceKey, Option<IDWriteFontFace>>,
-    rgb_scratch: Vec<u8>,
 }
 
 impl DirectWriteRasterizer {
@@ -62,7 +61,6 @@ impl DirectWriteRasterizer {
             loader,
             files: FxHashMap::default(),
             faces: FxHashMap::default(),
-            rgb_scratch: Vec::new(),
         }
     }
 
@@ -135,13 +133,31 @@ impl DirectWriteRasterizer {
         }
 
         let analysis = analysis.ok()?;
+        // Despite the legacy name, `DWRITE_TEXTURE_ALIASED_1x1` is the 1-bpp
+        // texture type DirectWrite uses for `DWRITE_TEXT_ANTIALIAS_MODE_GRAYSCALE`
+        // (producing full 8-bit antialiased coverage); querying
+        // `DWRITE_TEXTURE_CLEARTYPE_3x1` on a grayscale analysis returns an
+        // empty rect.
         let bounds = unsafe {
-            analysis.GetAlphaTextureBounds(DWRITE_TEXTURE_CLEARTYPE_3x1)
+            analysis.GetAlphaTextureBounds(DWRITE_TEXTURE_ALIASED_1x1)
         }
         .ok()?;
 
-        let width = usize::try_from(bounds.right - bounds.left).ok()?;
-        let height = usize::try_from(bounds.bottom - bounds.top).ok()?;
+        // DirectWrite can succeed with `i32::MIN` sentinel bounds for
+        // out-of-range glyph sizes; fall back to `swash` rather than caching
+        // them as empty whitespace.
+        if bounds.left == i32::MIN
+            || bounds.top == i32::MIN
+            || bounds.right == i32::MIN
+            || bounds.bottom == i32::MIN
+        {
+            return None;
+        }
+
+        let width =
+            usize::try_from(bounds.right.checked_sub(bounds.left)?).ok()?;
+        let height =
+            usize::try_from(bounds.bottom.checked_sub(bounds.top)?).ok()?;
 
         if width == 0 || height == 0 {
             return Some(empty_mask_image());
@@ -151,28 +167,16 @@ impl DirectWriteRasterizer {
             return None;
         }
 
-        // `DWRITE_TEXTURE_CLEARTYPE_3x1` produces 3 bytes per pixel; in
-        // `GRAYSCALE` antialias mode all three channels hold the grayscale
-        // coverage (averaging handles any driver returning subpixel values).
-        self.rgb_scratch.clear();
-        self.rgb_scratch.resize(width * height * 3, 0);
+        let mut data = vec![0u8; width.checked_mul(height)?];
 
         unsafe {
             analysis.CreateAlphaTexture(
-                DWRITE_TEXTURE_CLEARTYPE_3x1,
+                DWRITE_TEXTURE_ALIASED_1x1,
                 &bounds,
-                &mut self.rgb_scratch,
+                &mut data,
             )
         }
         .ok()?;
-
-        let mut data = Vec::with_capacity(width * height);
-        for px in self.rgb_scratch.as_chunks::<3>().0 {
-            let alpha =
-                ((u16::from(px[0]) + u16::from(px[1]) + u16::from(px[2]) + 1)
-                    / 3) as u8;
-            data.push(alpha);
-        }
 
         let mut image = SwashImage::new();
         image.content = SwashContent::Mask;
