@@ -2,7 +2,7 @@
 
 `master` is tag `0.14.0` of `iced-rs/iced` plus Conic's patches: **groups**,
 which give a subtree an opacity, a rounded clip and a blurred backdrop,
-**resize presentation on Metal**, and **the fork additions the launcher's design
+**resize presentation across macOS, Windows, and Linux**, and **the fork additions the launcher's design
 system needs**, from generic animated/opacity/transform/position/deadline
 widgets to a cubic-bezier solver and a button that reports the arrow cursor and
 centres its content.
@@ -152,48 +152,39 @@ multiply, an opaque group draws as if it were not there, corners are cut, and
 a backdrop is blurred under its group. Without a `wgpu` adapter the tests skip
 themselves.
 
-## The resize presentation
+## Resize presentation (macOS, Windows, and Linux)
 
-While a window edge is dragged on macOS, the window server resizes the window
-first and the application presents a frame for the new size afterwards. In
-between, Core Animation stretches the previous frame of the `CAMetalLayer` to
-the new bounds, so every drag step shows the old picture zoomed — in any
-direction.
+Interactive window resizing previously stretched or lagged behind the window
+frame on each platform for platform-specific reasons:
 
-`iced_graphics::compositor::Compositor::set_resizing` (default: do nothing) lets
-the event loop bracket such a drag: `iced_winit` reports each
-`WindowEvent::Resized` — and each `WindowEvent::Moved`, which a drag of the left
-or top edge emits for every step that also moves the window origin — as `true`,
-and the first event of another kind as `false`. On macOS `iced_wgpu` answers by
-setting `present_with_transaction` on the `wgpu::hal::metal::Surface` and
-reconfiguring the surface, which is what pushes the flag onto the Metal layer.
-With the flag on, `wgpu-hal` commits the frame with `wait_until_scheduled` and
-`drawable.present` instead of `present_drawable`, so the frame lands in the same
-Core Animation transaction as the resize and the stretched frame is never shown.
-`egui-wgpu` and `masonry_winit` do the same; see `emilk/egui#7641`,
-`linebender/xilem#1551` and `linebender/xilem#1798`.
-
-Two things have to be right for that to stay smooth, both of which went wrong in
-the first version of this patch:
-
-- The drag has to be bracketed once, not per event. Every toggle reconfigures
-  the surface, and `Moved` arriving between the `Resized` events of a drag used
-  to end the bracket on every step, turning a drag into a reconfigure per step
-  and freezing the window. `Moved` belongs to the drag.
-- `desired_maximum_frame_latency` has to be 2 while the bracket is open, not 1.
-  A transaction-bound drawable goes back to the layer only when the transaction
-  commits, so with a frame latency of 1 the next acquire can wait on it for a
-  long time — the hangs `emilk/egui#8043` traced to `presentsWithTransaction`
-  with a frame latency of 1 (and the reason `emilk/egui#8203` turns the flag off
-  altogether at 1). `iced_wgpu` queues one frame by default; the compositor
-  raises it to two when the bracket opens and only lowers it back on the first
-  `present` after the bracket closed. Lowering it in the configure that ends the
-  bracket stalls `next_drawable` for its timeout — a full second — while the last
-  transaction-bound drawable is still out.
-
-The bracket itself ends on quiet, not on an event: a `Resized` or `Moved` pushes
-a 250ms deadline (`RESIZE_QUIET` in `iced_winit`) out and the event loop closes
-the bracket with a `ControlFlow::WaitUntil` wake-up when it passes. Events do
-arrive between the steps of a drag — `CursorEntered` and `CursorLeft` as the
-window moves under the pointer — and an event-based end closed and reopened the
-bracket on every step, which reconfigured the surface twice per step.
+- **macOS (AppKit + Metal)**: `CAMetalLayer` presents asynchronously by default
+  and stretches stale frames (`kCAGravityResize`) when bounds change ahead of a
+  frame. `iced_winit` now observes AppKit's exact
+  `NSWindowWillStartLiveResizeNotification` /
+  `NSWindowDidEndLiveResizeNotification` per window (`window/live_resize.rs`)
+  rather than guessing from `Resized`/`Moved` + a 250ms timer, so pure window
+  moves never toggle transactional presentation and pauses mid-drag never
+  reconfigure. `iced_wgpu` owns a per-surface `MetalSurface`
+  (`window/metal.rs`) that anchors the root and Metal layers to the visual
+  top-left corner (`NSViewLayerContentsPlacement::TopLeft` and
+  `isGeometryFlipped`-aware `contentsGravity`) and, while live-resizing, sets
+  `CAMetalLayer.presentsWithTransaction = YES` and presents directly through
+  `wgpu::Device::create_texture_from_hal` + read-only `queue.as_hal::<Metal>()`
+  (zero UB, no `&T -> *mut T` cast, and no redundant surface reconfiguration).
+- **Windows (Win32 + DWM + DX12)**: `iced_wgpu` defaults DX12 to
+  DirectComposition (`Dx12SwapchainKind::DxgiFromVisual.with_env()`) and selects
+  a composition-compatible alpha mode (`PreMultiplied`/`Opaque`, skipping
+  `PostMultiplied` which `CreateSwapChainForComposition` rejects), so DWM
+  composites the swapchain at 1:1 physical pixels anchored top-left rather than
+  stretching it under `DXGI_SCALING_STRETCH`. `iced_winit` also drives a
+  synchronous `RedrawRequested` right after `AboutToWait` inside `WM_SIZE` for
+  non-zero resizes so Win32's modal resize loop cannot starve `WM_PAINT`.
+- **Linux (Wayland & X11 + Vulkan)**: `iced_winit` flushes `AboutToWait`
+  immediately after `WindowEvent::Resized` on all native platforms so responsive
+  layouts rebuild before `RedrawRequested` draws (avoiding a 1-frame stale
+  layout commit on Wayland and X11 as well as macOS `drawRect:`). On X11,
+  `window/x11_gravity.rs` sets `bit_gravity = NorthWestGravity` via `x11-dl` so
+  the X server keeps existing pixels anchored top-left instead of discarding
+  them between `ConfigureNotify` and present. Across all `wgpu` backends,
+  `Compositor::present` now checks `SurfaceTexture::suboptimal` and drops,
+  reconfigures, and retries once instead of presenting a mismatched-size buffer.

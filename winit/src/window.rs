@@ -1,6 +1,10 @@
 #[cfg(target_os = "macos")]
 mod display_link;
+#[cfg(target_os = "macos")]
+mod live_resize;
 mod state;
+#[cfg(all(target_os = "linux", feature = "x11"))]
+mod x11_gravity;
 
 use state::State;
 
@@ -66,6 +70,12 @@ where
         #[cfg(target_os = "macos")]
         let display_link = display_link::DisplayLink::try_new(&window);
 
+        #[cfg(target_os = "macos")]
+        let live_resize = live_resize::LiveResizeObserver::try_new(&window);
+
+        #[cfg(all(target_os = "linux", feature = "x11"))]
+        x11_gravity::set_north_west_gravity(&window);
+
         let surface = compositor.create_surface(
             window.clone(),
             surface_size.width,
@@ -83,12 +93,15 @@ where
                 exit_on_close_request,
                 surface,
                 surface_version,
-                resize_until: None,
                 renderer,
                 mouse_interaction: mouse::Interaction::None,
                 redraw_at: None,
                 #[cfg(target_os = "macos")]
                 display_link,
+                #[cfg(target_os = "macos")]
+                live_resize,
+                #[cfg(target_os = "macos")]
+                resizing: false,
                 preedit: None,
                 ime_state: None,
             },
@@ -105,7 +118,8 @@ where
 
     pub fn is_idle(&self) -> bool {
         self.entries.values().all(|window| {
-            window.redraw_at.is_none() && window.resize_until.is_none()
+            window.redraw_at.is_none()
+                && !window.has_pending_live_resize_change()
         })
     }
 
@@ -113,16 +127,6 @@ where
         self.entries
             .values()
             .filter_map(|window| window.redraw_at)
-            .min()
-    }
-
-    /// The next instant the event loop has to wake up at on its own: a redraw
-    /// that was asked for, or a resize bracket that runs out.
-    pub fn timeout(&self) -> Option<Instant> {
-        self.entries
-            .values()
-            .flat_map(|window| [window.redraw_at, window.resize_until])
-            .flatten()
             .min()
     }
 
@@ -188,13 +192,14 @@ where
     pub mouse_interaction: mouse::Interaction,
     pub surface: C::Surface,
     pub surface_version: u64,
-    /// Until when the window still counts as being resized interactively;
-    /// `Some` for as long as the resize bracket is open.
-    pub resize_until: Option<Instant>,
     pub renderer: P::Renderer,
     pub redraw_at: Option<Instant>,
     #[cfg(target_os = "macos")]
     display_link: Option<display_link::DisplayLink>,
+    #[cfg(target_os = "macos")]
+    live_resize: Option<live_resize::LiveResizeObserver>,
+    #[cfg(target_os = "macos")]
+    resizing: bool,
     preedit: Option<Preedit<P::Renderer>>,
     ime_state: Option<(Rectangle, input_method::Purpose)>,
 }
@@ -251,6 +256,56 @@ where
         }
 
         self.raw.request_redraw();
+    }
+
+    /// Clears a pending vblank redraw once a synchronous redraw has started.
+    pub fn clear_pending_paced_redraw(&self) {
+        #[cfg(target_os = "macos")]
+        if let Some(display_link) = &self.display_link {
+            display_link.clear_pending();
+        }
+    }
+
+    /// Reports whether AppKit's live-resize state differs from what was last
+    /// reported to the compositor.
+    pub fn has_pending_live_resize_change(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        {
+            let active = self
+                .live_resize
+                .as_ref()
+                .is_some_and(live_resize::LiveResizeObserver::is_active);
+            active != self.resizing
+        }
+
+        #[cfg(not(target_os = "macos"))]
+        {
+            false
+        }
+    }
+
+    /// Propagates any macOS live-resize transition to the compositor.
+    pub fn sync_live_resize(&mut self, compositor: &mut C) {
+        #[cfg(target_os = "macos")]
+        {
+            let active = self
+                .live_resize
+                .as_ref()
+                .is_some_and(live_resize::LiveResizeObserver::is_active);
+            if active != self.resizing {
+                self.resizing = active;
+                let size = self.state.physical_size();
+                compositor.set_resizing(
+                    &mut self.surface,
+                    size.width,
+                    size.height,
+                    active,
+                );
+            }
+        }
+
+        #[cfg(not(target_os = "macos"))]
+        let _ = compositor;
     }
 
     pub fn request_input_method(&mut self, input_method: InputMethod) {

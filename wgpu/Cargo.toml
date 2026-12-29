@@ -48,5 +48,31 @@ lyon.optional = true
 resvg.workspace = true
 resvg.optional = true
 
+[target.'cfg(target_os = "macos")'.dependencies]
+metal = "0.32"
+objc2 = { version = "0.6", default-features = false, features = ["std"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+    "std",
+    "NSResponder",
+    "NSView",
+    "objc2-quartz-core",
+] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = [
+    "std",
+    "CFCGTypes",
+] }
+objc2-foundation = { version = "0.3", default-features = false, features = [
+    "std",
+    "NSArray",
+    "NSEnumerator",
+] }
+objc2-quartz-core = { version = "0.3", default-features = false, features = [
+    "std",
+    "CALayer",
+    "CAMetalLayer",
+    "objc2-core-foundation",
+] }
+raw-window-handle.workspace = true
+
 [dev-dependencies]
 futures = { workspace = true, features = ["executor"] }

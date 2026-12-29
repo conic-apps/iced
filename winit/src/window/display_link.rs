@@ -118,6 +118,12 @@ impl DisplayLink {
             self.link.setPaused(false);
         }
     }
+
+    /// Clears a queued vblank redraw once the window has already been redrawn
+    /// synchronously (for example by AppKit's `drawRect:` during a live resize).
+    pub(crate) fn clear_pending(&self) {
+        self.target.ivars().needed.set(false);
+    }
 }
 
 impl Drop for DisplayLink {

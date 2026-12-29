@@ -1959,6 +1959,13 @@ dependencies = [
  "log",
  "lru",
  "lyon",
+ "metal",
+ "objc2 0.6.3",
+ "objc2-app-kit 0.3.2",
+ "objc2-core-foundation",
+ "objc2-foundation 0.3.2",
+ "objc2-quartz-core 0.3.2",
+ "raw-window-handle",
  "resvg",
  "rustc-hash 2.1.1",
  "thiserror 2.0.17",
@@ -2004,6 +2011,7 @@ dependencies = [
  "window_clipboard",
  "windows-sys 0.60.2",
  "winit",
+ "x11-dl",
  "zbus",
 ]
 
@@ -3096,6 +3104,7 @@ checksum = "96c1358452b371bf9f104e21ec536d37a650eb10f7ee379fff67d2e08d537f1f"
 dependencies = [
  "bitflags 2.10.0",
  "objc2 0.6.3",
+ "objc2-core-foundation",
  "objc2-foundation 0.3.2",
 ]
 

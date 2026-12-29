@@ -32,8 +32,6 @@ pub use clipboard::Clipboard;
 pub use error::Error;
 pub use proxy::Proxy;
 
-use std::time::Duration;
-
 use crate::core::mouse;
 use crate::core::renderer;
 use crate::core::theme;
@@ -60,10 +58,6 @@ use std::borrow::Cow;
 use std::mem::ManuallyDrop;
 use std::slice;
 use std::sync::Arc;
-
-/// How long after the last `Resized`/`Moved` an interactive resize of a
-/// window still counts as running.
-const RESIZE_QUIET: Duration = Duration::from_millis(250);
 
 /// Runs a [`Program`] with the provided settings.
 pub fn run<P>(program: P) -> Result<(), Error>
@@ -204,12 +198,15 @@ where
             window_id: winit::window::WindowId,
             event: winit::event::WindowEvent,
         ) {
-            #[cfg(target_os = "windows")]
-            let is_move_or_resize = matches!(
+            #[cfg(not(target_arch = "wasm32"))]
+            let is_resize = matches!(
                 event,
-                winit::event::WindowEvent::Resized(_)
-                    | winit::event::WindowEvent::Moved(_)
+                winit::event::WindowEvent::Resized(size)
+                    if size.width > 0 && size.height > 0
             );
+
+            #[cfg(target_os = "windows")]
+            let is_move = matches!(event, winit::event::WindowEvent::Moved(_));
 
             self.process_event(
                 event_loop,
@@ -219,20 +216,43 @@ where
                 }),
             );
 
-            // TODO: Remove when unnecessary
-            // On Windows, we emulate an `AboutToWait` event after every `Resized` event
-            // since the event loop does not resume during resize interaction.
-            // More details: https://github.com/rust-windowing/winit/issues/3272
+            // Flush `AboutToWait` immediately after a resize so responsive
+            // layouts update and rebuild the view tree before `RedrawRequested`
+            // draws (macOS `drawRect:` runs right after `frameDidChange:`,
+            // Wayland/X11 dispatch `RedrawRequested` before `AboutToWait`, and
+            // Windows suspends `AboutToWait` during its modal resize loop —
+            // https://github.com/rust-windowing/winit/issues/3272).
             #[cfg(target_os = "windows")]
-            {
-                if is_move_or_resize {
-                    self.process_event(
-                        event_loop,
-                        Event::EventLoopAwakened(
-                            winit::event::Event::AboutToWait,
-                        ),
-                    );
-                }
+            let flush_about_to_wait = is_resize || is_move;
+            #[cfg(all(
+                not(target_os = "windows"),
+                not(target_arch = "wasm32")
+            ))]
+            let flush_about_to_wait = is_resize;
+
+            #[cfg(not(target_arch = "wasm32"))]
+            if flush_about_to_wait {
+                self.process_event(
+                    event_loop,
+                    Event::EventLoopAwakened(winit::event::Event::AboutToWait),
+                );
+            }
+
+            // On Windows, `RedrawWindow(RDW_INTERNALPAINT)` queues a
+            // low-priority `WM_PAINT` that is starved during Win32's modal
+            // resize loop. Draw and present synchronously inside `WM_SIZE` so
+            // the swapchain matches the new client rect immediately.
+            #[cfg(target_os = "windows")]
+            if is_resize {
+                self.process_event(
+                    event_loop,
+                    Event::EventLoopAwakened(
+                        winit::event::Event::WindowEvent {
+                            window_id,
+                            event: winit::event::WindowEvent::RedrawRequested,
+                        },
+                    ),
+                );
             }
         }
 
@@ -727,25 +747,6 @@ async fn run_instance<P>(
                         let now = Instant::now();
 
                         for (_id, window) in window_manager.iter_mut() {
-                            if let Some(resize_until) = window.resize_until
-                                && resize_until <= now
-                            {
-                                window.resize_until = None;
-
-                                if let Some(current_compositor) =
-                                    compositor.as_mut()
-                                {
-                                    let size = window.state.physical_size();
-
-                                    current_compositor.set_resizing(
-                                        &mut window.surface,
-                                        size.width,
-                                        size.height,
-                                        false,
-                                    );
-                                }
-                            }
-
                             if let Some(redraw_at) = window.redraw_at
                                 && redraw_at <= now
                             {
@@ -754,10 +755,10 @@ async fn run_instance<P>(
                             }
                         }
 
-                        if let Some(timeout) = window_manager.timeout() {
+                        if let Some(redraw_at) = window_manager.redraw_at() {
                             let _ =
                                 control_sender.start_send(Control::ChangeFlow(
-                                    ControlFlow::WaitUntil(timeout),
+                                    ControlFlow::WaitUntil(redraw_at),
                                 ));
                         } else {
                             let _ = control_sender.start_send(
@@ -806,6 +807,9 @@ async fn run_instance<P>(
                         {
                             continue;
                         }
+
+                        window.sync_live_resize(current_compositor);
+                        window.clear_pending_paced_redraw();
 
                         // Window was resized between redraws
                         if window.surface_version
@@ -1083,8 +1087,21 @@ async fn run_instance<P>(
                         };
 
                         match window_event {
-                            winit::event::WindowEvent::Resized(_) => {
-                                window.raw.request_redraw();
+                            winit::event::WindowEvent::Resized(size) => {
+                                // On Windows, `Runner::window_event` drives a
+                                // synchronous `RedrawRequested` right after
+                                // `Resized` for non-zero sizes, so avoid
+                                // queuing a redundant second `WM_PAINT`.
+                                #[cfg(target_os = "windows")]
+                                if size.width == 0 || size.height == 0 {
+                                    window.raw.request_redraw();
+                                }
+
+                                #[cfg(not(target_os = "windows"))]
+                                {
+                                    let _ = size;
+                                    window.raw.request_redraw();
+                                }
                             }
                             winit::event::WindowEvent::ThemeChanged(theme) => {
                                 let mode = conversion::theme_mode(theme);
@@ -1131,37 +1148,10 @@ async fn run_instance<P>(
                                 &window_event,
                             );
 
-                            // A drag of a window edge arrives as `Resized` events,
-                            // with a `Moved` for every step that also moves the
-                            // origin (the left and top edges). Other events come
-                            // in between — the pointer entering or leaving as the
-                            // window moves under it — so the resize ends on quiet
-                            // rather than on an event: each one pushes the
-                            // deadline out, and the event loop closes the bracket
-                            // when it passes.
-                            if matches!(
-                                window_event,
-                                winit::event::WindowEvent::Resized(_)
-                                    | winit::event::WindowEvent::Moved(_)
-                            ) {
-                                let starting = window.resize_until.is_none();
-                                window.resize_until =
-                                    Some(Instant::now() + RESIZE_QUIET);
-
-                                if starting {
-                                    if let Some(current_compositor) =
-                                        compositor.as_mut()
-                                    {
-                                        let size = window.state.physical_size();
-
-                                        current_compositor.set_resizing(
-                                            &mut window.surface,
-                                            size.width,
-                                            size.height,
-                                            true,
-                                        );
-                                    }
-                                }
+                            if let Some(current_compositor) =
+                                compositor.as_mut()
+                            {
+                                window.sync_live_resize(current_compositor);
                             }
 
                             if let Some(event) = conversion::window_event(
@@ -1184,6 +1174,12 @@ async fn run_instance<P>(
                             && window_manager.is_idle()
                         {
                             continue;
+                        }
+
+                        if let Some(current_compositor) = compositor.as_mut() {
+                            for (_id, window) in window_manager.iter_mut() {
+                                window.sync_live_resize(current_compositor);
+                            }
                         }
 
                         let mut uis_stale = false;
@@ -1308,10 +1304,10 @@ async fn run_instance<P>(
                             }
                         }
 
-                        if let Some(timeout) = window_manager.timeout() {
+                        if let Some(redraw_at) = window_manager.redraw_at() {
                             let _ =
                                 control_sender.start_send(Control::ChangeFlow(
-                                    ControlFlow::WaitUntil(timeout),
+                                    ControlFlow::WaitUntil(redraw_at),
                                 ));
                         } else {
                             let _ = control_sender.start_send(

@@ -7,6 +7,16 @@ use crate::graphics::{self, Shell, Viewport};
 use crate::settings::{self, Settings};
 use crate::{Engine, Renderer};
 
+/// A window surface managed by the `wgpu` [`Compositor`].
+pub struct Surface {
+    raw: wgpu::Surface<'static>,
+    #[cfg(target_os = "macos")]
+    metal: Option<super::metal::MetalSurface>,
+}
+
+/// Triple-buffered swapchain latency used across platforms.
+const MAXIMUM_FRAME_LATENCY: u32 = 2;
+
 /// A window graphics backend for iced powered by `wgpu`.
 pub struct Compositor {
     instance: wgpu::Instance,
@@ -15,12 +25,6 @@ pub struct Compositor {
     alpha_mode: wgpu::CompositeAlphaMode,
     engine: Engine,
     settings: Settings,
-    /// How many frames may be queued for presentation.
-    maximum_frame_latency: u32,
-    /// Whether the last `set_resizing` opened a resize bracket.
-    resizing: bool,
-    /// The size the surface was last configured at.
-    configured_size: (u32, u32),
 }
 
 /// A compositor error.
@@ -58,6 +62,24 @@ impl Compositor {
         compatible_window: Option<W>,
         shell: Shell,
     ) -> Result<Self, Error> {
+        // On Windows DX12, prefer a DirectComposition visual swapchain so DWM
+        // presents the backbuffer at 1:1 physical pixels anchored to the
+        // top-left corner instead of stretching stale frames via
+        // `DXGI_SCALING_STRETCH` on an HWND swapchain. Honour
+        // `WGPU_DX12_PRESENTATION_SYSTEM` so tooling like RenderDoc can still
+        // select `hwnd`.
+        #[cfg(target_os = "windows")]
+        let backend_options = wgpu::BackendOptions {
+            dx12: wgpu::Dx12BackendOptions {
+                presentation_system:
+                    wgpu::wgt::Dx12SwapchainKind::DxgiFromVisual.with_env(),
+                ..wgpu::Dx12BackendOptions::from_env_or_default()
+            },
+            ..wgpu::BackendOptions::from_env_or_default()
+        };
+        #[cfg(not(target_os = "windows"))]
+        let backend_options = wgpu::BackendOptions::from_env_or_default();
+
         let instance = wgpu::util::new_instance_with_webgpu_detection(
             &wgpu::InstanceDescriptor {
                 backends: settings.backends,
@@ -66,6 +88,7 @@ impl Compositor {
                 } else {
                     wgpu::InstanceFlags::empty()
                 },
+                backend_options,
                 ..Default::default()
             },
         )
@@ -130,14 +153,24 @@ impl Compositor {
 
                 log::info!("Available alpha modes: {alpha_modes:#?}");
 
-                let preferred_alpha = if alpha_modes
-                    .contains(&wgpu::CompositeAlphaMode::PostMultiplied)
+                // `CreateSwapChainForComposition` (used by DX12
+                // `DxgiFromVisual`) rejects `DXGI_ALPHA_MODE_STRAIGHT`
+                // (`PostMultiplied`); prefer `PreMultiplied` there.
+                let is_dx12 = adapter.get_info().backend == wgpu::Backend::Dx12;
+
+                let preferred_alpha = if !is_dx12
+                    && alpha_modes
+                        .contains(&wgpu::CompositeAlphaMode::PostMultiplied)
                 {
                     wgpu::CompositeAlphaMode::PostMultiplied
                 } else if alpha_modes
                     .contains(&wgpu::CompositeAlphaMode::PreMultiplied)
                 {
                     wgpu::CompositeAlphaMode::PreMultiplied
+                } else if alpha_modes
+                    .contains(&wgpu::CompositeAlphaMode::Opaque)
+                {
+                    wgpu::CompositeAlphaMode::Opaque
                 } else {
                     wgpu::CompositeAlphaMode::Auto
                 };
@@ -199,9 +232,6 @@ impl Compositor {
                         alpha_mode,
                         engine,
                         settings,
-                        maximum_frame_latency: 2,
-                        resizing: false,
-                        configured_size: (0, 0),
                     });
                 }
                 Err(error) => {
@@ -232,7 +262,7 @@ pub fn present(
     on_pre_present: impl FnOnce(),
 ) -> Result<(), compositor::SurfaceError> {
     match surface.get_current_texture() {
-        Ok(frame) => {
+        Ok(frame) if !frame.suboptimal => {
             let view = &frame
                 .texture
                 .create_view(&wgpu::TextureViewDescriptor::default());
@@ -250,25 +280,29 @@ pub fn present(
 
             Ok(())
         }
-        Err(error) => match error {
-            wgpu::SurfaceError::Timeout => {
-                Err(compositor::SurfaceError::Timeout)
-            }
-            wgpu::SurfaceError::Outdated => {
-                Err(compositor::SurfaceError::Outdated)
-            }
-            wgpu::SurfaceError::Lost => Err(compositor::SurfaceError::Lost),
-            wgpu::SurfaceError::OutOfMemory => {
-                Err(compositor::SurfaceError::OutOfMemory)
-            }
-            wgpu::SurfaceError::Other => Err(compositor::SurfaceError::Other),
-        },
+        Ok(stale) => {
+            drop(stale);
+            Err(compositor::SurfaceError::Outdated)
+        }
+        Err(error) => Err(map_surface_error(error)),
+    }
+}
+
+fn map_surface_error(error: wgpu::SurfaceError) -> compositor::SurfaceError {
+    match error {
+        wgpu::SurfaceError::Timeout => compositor::SurfaceError::Timeout,
+        wgpu::SurfaceError::Outdated => compositor::SurfaceError::Outdated,
+        wgpu::SurfaceError::Lost => compositor::SurfaceError::Lost,
+        wgpu::SurfaceError::OutOfMemory => {
+            compositor::SurfaceError::OutOfMemory
+        }
+        wgpu::SurfaceError::Other => compositor::SurfaceError::Other,
     }
 }
 
 impl graphics::Compositor for Compositor {
     type Renderer = Renderer;
-    type Surface = wgpu::Surface<'static>;
+    type Surface = Surface;
 
     async fn with_backend(
         settings: graphics::Settings,
@@ -314,10 +348,29 @@ impl graphics::Compositor for Compositor {
         width: u32,
         height: u32,
     ) -> Self::Surface {
-        let mut surface = self
+        #[cfg(target_os = "macos")]
+        let ns_view = super::metal::MetalSurface::view_ptr(&window);
+
+        let raw = self
             .instance
             .create_surface(window)
             .expect("Create surface");
+
+        #[cfg(target_os = "macos")]
+        let metal = ns_view.and_then(|ns_view| {
+            // SAFETY: `raw` now owns the window, so `ns_view` is live and
+            // `create_surface` has just attached its `CAMetalLayer`.
+            #[allow(unsafe_code)]
+            unsafe {
+                super::metal::MetalSurface::from_view(ns_view, width, height)
+            }
+        });
+
+        let mut surface = Surface {
+            raw,
+            #[cfg(target_os = "macos")]
+            metal,
+        };
 
         if width > 0 && height > 0 {
             self.configure_surface(&mut surface, width, height);
@@ -332,8 +385,20 @@ impl graphics::Compositor for Compositor {
         width: u32,
         height: u32,
     ) {
-        self.configured_size = (width, height);
-        surface.configure(
+        #[cfg(target_os = "macos")]
+        if let Some(metal) = &mut surface.metal {
+            if metal.is_resizing() {
+                // During a macOS live resize we present directly against the
+                // `CAMetalLayer` with `presentsWithTransaction = YES`. Calling
+                // `wgpu::Surface::configure` here would overwrite that flag
+                // back to `NO` on `wgpu-hal 27`.
+                metal.set_drawable_size(width, height);
+                return;
+            }
+            metal.set_drawable_size(width, height);
+        }
+
+        surface.raw.configure(
             &self.engine.device,
             &wgpu::SurfaceConfiguration {
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
@@ -343,7 +408,7 @@ impl graphics::Compositor for Compositor {
                 height,
                 alpha_mode: self.alpha_mode,
                 view_formats: vec![],
-                desired_maximum_frame_latency: self.maximum_frame_latency,
+                desired_maximum_frame_latency: MAXIMUM_FRAME_LATENCY,
             },
         );
     }
@@ -356,44 +421,12 @@ impl graphics::Compositor for Compositor {
         resizing: bool,
     ) {
         #[cfg(target_os = "macos")]
-        {
-            // `presentsWithTransaction` commits the frame in the same Core
-            // Animation transaction as the resize, instead of letting the window
-            // server stretch the previous one to the new size until the next
-            // frame arrives.
-            #[allow(unsafe_code)]
-            unsafe {
-                if let Some(hal_surface) =
-                    surface.as_hal::<wgpu::hal::api::Metal>()
-                {
-                    let raw = std::ptr::from_ref::<wgpu::hal::metal::Surface>(
-                        &*hal_surface,
-                    )
-                    .cast_mut();
+        if let Some(metal) = &mut surface.metal {
+            let changed = metal.set_resizing(width, height, resizing);
 
-                    (*raw).present_with_transaction = resizing;
-                }
-            }
-
-            // A transaction-bound drawable goes back to the layer only when the
-            // transaction commits, so a queue of one frame would stall the next
-            // acquisition for as long as the resize runs: hold one more frame
-            // while the window is being dragged. (egui's `presentsWithTransaction`
-            // hangs with a frame latency of 1 — emilk/egui#8043 — and this is the
-            // same fix's condition.) Dropping back to one is deferred to the next
-            // `present`: lowering the drawable count in the same configure that
-            // ends the bracket can leave the layer without a free drawable while a
-            // transaction-bound one is still out, which stalls `next_drawable` for
-            // its timeout — a full second here.
-            self.resizing = resizing;
-            if resizing {
-                self.maximum_frame_latency = 2;
-            }
-
-            // The flag is read when the surface is configured, which is what puts
-            // it on the Metal layer; `present` reads it again for every acquired
-            // frame.
-            if width > 0 && height > 0 {
+            // When leaving a live resize, re-sync `wgpu`'s cached surface
+            // extent with the final window size once.
+            if changed && !resizing && width > 0 && height > 0 {
                 self.configure_surface(surface, width, height);
             }
         }
@@ -419,24 +452,61 @@ impl graphics::Compositor for Compositor {
         background_color: Color,
         on_pre_present: impl FnOnce(),
     ) -> Result<(), compositor::SurfaceError> {
-        // The bracket is over and the transaction is off; the frame the resize
-        // left can be given back now that nothing holds it.
-        if !self.resizing && self.maximum_frame_latency != 2 {
-            self.maximum_frame_latency = 2;
-
-            let (width, height) = self.configured_size;
-            if width > 0 && height > 0 {
-                self.configure_surface(surface, width, height);
-            }
+        #[cfg(target_os = "macos")]
+        if let Some(metal) = &mut surface.metal
+            && metal.is_resizing()
+        {
+            return metal.present_with_transaction(
+                &self.engine,
+                self.format,
+                renderer,
+                viewport,
+                background_color,
+                on_pre_present,
+            );
         }
 
-        present(
-            renderer,
-            surface,
+        // Acquire the swapchain texture; if the backend reports `suboptimal`
+        // (common on Vulkan X11/Wayland mid-resize when the surface extent has
+        // moved ahead of the swapchain), drop the stale frame without
+        // presenting, reconfigure once, and retry so the compositor never
+        // stretches a mismatched buffer.
+        let frame = match surface.raw.get_current_texture() {
+            Ok(frame) if !frame.suboptimal => frame,
+            Ok(stale) => {
+                drop(stale);
+                let size = viewport.physical_size();
+                if size.width == 0 || size.height == 0 {
+                    return Ok(());
+                }
+                self.configure_surface(surface, size.width, size.height);
+                match surface.raw.get_current_texture() {
+                    Ok(frame) if !frame.suboptimal => frame,
+                    Ok(still_stale) => {
+                        drop(still_stale);
+                        return Err(compositor::SurfaceError::Outdated);
+                    }
+                    Err(error) => return Err(map_surface_error(error)),
+                }
+            }
+            Err(error) => return Err(map_surface_error(error)),
+        };
+
+        let view = frame
+            .texture
+            .create_view(&wgpu::TextureViewDescriptor::default());
+
+        let _submission = renderer.present(
+            Some(background_color),
+            frame.texture.format(),
+            &view,
             viewport,
-            background_color,
-            on_pre_present,
-        )
+        );
+
+        on_pre_present();
+        frame.present();
+
+        Ok(())
     }
 
     fn screenshot(
