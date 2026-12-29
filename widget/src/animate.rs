@@ -295,12 +295,28 @@ where
         {
             let state = tree.state.downcast_mut::<State>();
 
-            if !state.started {
-                state.started = true;
+            if let Some(now) = redraw_now {
+                if !state.started {
+                    state.started = true;
 
-                if (state.value - self.target).abs() > f32::EPSILON {
-                    let now = redraw_now.unwrap_or_else(Instant::now);
-                    let timing = if self.target > state.value {
+                    if (state.value - self.target).abs() > f32::EPSILON {
+                        let timing = if self.target > state.value {
+                            self.enter
+                        } else {
+                            self.leave
+                        };
+
+                        state.animation = Animation::new(state.value)
+                            .duration(timing.duration)
+                            .easing(timing.easing)
+                            .delay(timing.delay);
+                        state.animation.go_mut(self.target, now);
+                        shell.request_redraw();
+                    }
+
+                    state.last_target = self.target;
+                } else if state.last_target != self.target {
+                    let timing = if self.target > state.last_target {
                         self.enter
                     } else {
                         self.leave
@@ -311,28 +327,10 @@ where
                         .easing(timing.easing)
                         .delay(timing.delay);
                     state.animation.go_mut(self.target, now);
+                    state.last_target = self.target;
                     shell.request_redraw();
                 }
 
-                state.last_target = self.target;
-            } else if state.last_target != self.target {
-                let now = redraw_now.unwrap_or_else(Instant::now);
-                let timing = if self.target > state.last_target {
-                    self.enter
-                } else {
-                    self.leave
-                };
-
-                state.animation = Animation::new(state.value)
-                    .duration(timing.duration)
-                    .easing(timing.easing)
-                    .delay(timing.delay);
-                state.animation.go_mut(self.target, now);
-                state.last_target = self.target;
-                shell.request_redraw();
-            }
-
-            if let Some(now) = redraw_now {
                 state.value =
                     state.animation.interpolate_with(|value| value, now);
 
@@ -341,6 +339,14 @@ where
                 } else {
                     state.value = self.target;
                 }
+            } else if !state.started
+                && (state.value - self.target).abs() > f32::EPSILON
+                || state.started && state.last_target != self.target
+            {
+                // Anchor the animation clock on the first `RedrawRequested` so
+                // initial mount/layout latency does not eat the start of the
+                // curve, and so sibling animations start in lockstep.
+                shell.request_redraw();
             }
         }
 
@@ -442,18 +448,7 @@ where
         ) * Transformation::scale(scale)
             * Transformation::translate(-center.x, -center.y);
 
-        let margin = translate.x.abs()
-            + translate.y.abs()
-            + bounds.width.max(bounds.height) * (scale - 1.0).abs()
-            + 2.0;
-        let group_bounds = Rectangle {
-            x: bounds.x - margin,
-            y: bounds.y - margin,
-            width: bounds.width + margin * 2.0,
-            height: bounds.height + margin * 2.0,
-        };
-
-        let draw = |renderer: &mut Renderer| {
+        if opacity >= 0.999 {
             renderer.with_transformation(transformation, |renderer| {
                 self.content.as_widget().draw(
                     &tree.children[0],
@@ -465,15 +460,35 @@ where
                     viewport,
                 );
             });
-        };
-
-        if opacity >= 0.999 {
-            draw(renderer);
         } else {
+            // Apply translation and scale on the group compositor pass rather
+            // than transforming children before rasterization: children render
+            // at their resting 1:1 size so glyph and SVG atlases stay hot
+            // across every animation frame. Clamp the shadow margin to the
+            // viewport so `ClampToEdge` never smears edge pixels during a slide.
+            let shadow_margin = 24.0;
+            let expanded = Rectangle {
+                x: bounds.x - shadow_margin,
+                y: bounds.y - shadow_margin,
+                width: bounds.width + shadow_margin * 2.0,
+                height: bounds.height + shadow_margin * 2.0,
+            };
+            let group_bounds =
+                expanded.intersection(viewport).unwrap_or(bounds);
             renderer.with_group(
                 group_bounds,
-                renderer::Group::opacity(opacity),
-                draw,
+                renderer::Group::opacity(opacity).transformed(transformation),
+                |renderer| {
+                    self.content.as_widget().draw(
+                        &tree.children[0],
+                        renderer,
+                        theme,
+                        style,
+                        layout,
+                        cursor,
+                        viewport,
+                    );
+                },
             );
         }
     }

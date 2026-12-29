@@ -474,11 +474,16 @@ struct InnerAtlas {
 }
 
 impl InnerAtlas {
-    const INITIAL_SIZE: u32 = 256;
+    const INITIAL_MASK_SIZE: u32 = 1024;
+    const INITIAL_COLOR_SIZE: u32 = 256;
 
     fn new(device: &Device, kind: Kind) -> Self {
         let max_texture_dimension_2d = device.limits().max_texture_dimension_2d;
-        let size = Self::INITIAL_SIZE.min(max_texture_dimension_2d);
+        let initial = match kind {
+            Kind::Mask => Self::INITIAL_MASK_SIZE,
+            Kind::Color { .. } => Self::INITIAL_COLOR_SIZE,
+        };
+        let size = initial.min(max_texture_dimension_2d);
         let packer =
             BucketedAtlasAllocator::new(size2(size as i32, size as i32));
 
@@ -493,7 +498,9 @@ impl InnerAtlas {
             sample_count: 1,
             dimension: TextureDimension::D2,
             format: kind.texture_format(),
-            usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+            usage: TextureUsages::TEXTURE_BINDING
+                | TextureUsages::COPY_DST
+                | TextureUsages::COPY_SRC,
             view_formats: &[],
         });
 
@@ -548,24 +555,19 @@ impl InnerAtlas {
         self.kind.num_channels()
     }
 
-    fn grow(
-        &mut self,
-        device: &Device,
-        queue: &Queue,
-        font_system: &mut FontSystem,
-        rasterizer: &mut Rasterizer,
-    ) -> bool {
+    fn grow(&mut self, device: &Device, queue: &Queue) -> bool {
         if self.size >= self.max_texture_dimension_2d {
             return false;
         }
 
         const GROWTH_FACTOR: u32 = 2;
+        let old_size = self.size;
         let new_size =
-            (self.size * GROWTH_FACTOR).min(self.max_texture_dimension_2d);
+            (old_size * GROWTH_FACTOR).min(self.max_texture_dimension_2d);
 
         self.packer.grow(size2(new_size as i32, new_size as i32));
 
-        self.texture = device.create_texture(&TextureDescriptor {
+        let new_texture = device.create_texture(&TextureDescriptor {
             label: Some("iced_wgpu.text.atlas"),
             size: Extent3d {
                 width: new_size,
@@ -576,54 +578,42 @@ impl InnerAtlas {
             sample_count: 1,
             dimension: TextureDimension::D2,
             format: self.kind.texture_format(),
-            usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+            usage: TextureUsages::TEXTURE_BINDING
+                | TextureUsages::COPY_DST
+                | TextureUsages::COPY_SRC,
             view_formats: &[],
         });
 
-        for (&cache_key, glyph) in &self.glyph_cache {
-            let (x, y) = match glyph.gpu_cache {
-                GpuCacheStatus::InAtlas { x, y, .. } => (x, y),
-                GpuCacheStatus::SkipRasterization => continue,
-            };
+        // Copy existing atlas contents directly on the GPU instead of
+        // re-rasterizing every cached glyph on the CPU. Submitting the copy
+        // immediately keeps it ordered after prior `queue.write_texture`
+        // uploads and before any subsequent uploads into `new_texture`.
+        let mut copy_encoder =
+            device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("iced_wgpu.text.atlas_grow"),
+            });
+        copy_encoder.copy_texture_to_texture(
+            TexelCopyTextureInfo {
+                texture: &self.texture,
+                mip_level: 0,
+                origin: Origin3d::ZERO,
+                aspect: TextureAspect::All,
+            },
+            TexelCopyTextureInfo {
+                texture: &new_texture,
+                mip_level: 0,
+                origin: Origin3d::ZERO,
+                aspect: TextureAspect::All,
+            },
+            Extent3d {
+                width: old_size,
+                height: old_size,
+                depth_or_array_layers: 1,
+            },
+        );
+        let _ = queue.submit([copy_encoder.finish()]);
 
-            let Some(image) = rasterizer.rasterize(font_system, cache_key)
-            else {
-                continue;
-            };
-
-            let width = image.placement.width as usize;
-            let height = image.placement.height as usize;
-            if width == 0 || height == 0 {
-                continue;
-            }
-
-            queue.write_texture(
-                TexelCopyTextureInfo {
-                    texture: &self.texture,
-                    mip_level: 0,
-                    origin: Origin3d {
-                        x: u32::from(x),
-                        y: u32::from(y),
-                        z: 0,
-                    },
-                    aspect: TextureAspect::All,
-                },
-                &image.data,
-                TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(
-                        width as u32 * self.kind.num_channels() as u32,
-                    ),
-                    rows_per_image: None,
-                },
-                Extent3d {
-                    width: width as u32,
-                    height: height as u32,
-                    depth_or_array_layers: 1,
-                },
-            );
-        }
-
+        self.texture = new_texture;
         self.texture_view =
             self.texture.create_view(&TextureViewDescriptor::default());
         self.size = new_size;
@@ -688,18 +678,11 @@ impl TextAtlas {
         &mut self,
         device: &Device,
         queue: &Queue,
-        font_system: &mut FontSystem,
-        rasterizer: &mut Rasterizer,
         content_type: ContentType,
     ) -> bool {
         let did_grow = match content_type {
-            ContentType::Mask => {
-                self.mask_atlas.grow(device, queue, font_system, rasterizer)
-            }
-            ContentType::Color => {
-                self.color_atlas
-                    .grow(device, queue, font_system, rasterizer)
-            }
+            ContentType::Mask => self.mask_atlas.grow(device, queue),
+            ContentType::Color => self.color_atlas.grow(device, queue),
         };
 
         if did_grow {
@@ -816,12 +799,16 @@ impl TextRenderer {
                 .skip_while(|run| !is_run_visible(run))
                 .take_while(is_run_visible);
 
+            // Snap the text area origin to whole physical pixels so smooth
+            // scrolling and sliding animations do not multiply subpixel glyph
+            // cache misses across 4x/16x fractional bins while keeping every
+            // glyph's shaped intra-line subpixel offset intact.
+            let origin = (text_area.left.round(), text_area.top.round());
+
             for run in layout_runs {
                 for glyph in run.glyphs {
-                    let physical_glyph = glyph.physical(
-                        (text_area.left, text_area.top),
-                        text_area.scale,
-                    );
+                    let physical_glyph =
+                        glyph.physical(origin, text_area.scale);
 
                     let cache_key = physical_glyph.cache_key;
 
@@ -867,8 +854,6 @@ impl TextRenderer {
                                         if !atlas.grow(
                                             device,
                                             queue,
-                                            font_system,
-                                            rasterizer,
                                             content_type,
                                         ) {
                                             return Err(

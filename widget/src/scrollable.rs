@@ -113,7 +113,7 @@ pub struct Scrollable<
     wheel_step: f32,
     scroll_lerp: f32,
     content: Element<'a, Message, Theme, Renderer>,
-    on_scroll: Option<Box<dyn Fn(Viewport) -> Message + 'a>>,
+    on_scroll: Option<Box<dyn Fn(Viewport) -> Option<Message> + 'a>>,
     class: Theme::Class<'a>,
     last_status: Option<Status>,
 }
@@ -198,6 +198,16 @@ where
     ///
     /// The function takes the [`Viewport`] of the [`Scrollable`]
     pub fn on_scroll(mut self, f: impl Fn(Viewport) -> Message + 'a) -> Self {
+        self.on_scroll = Some(Box::new(move |viewport| Some(f(viewport))));
+        self
+    }
+
+    /// Sets a function to call when the [`Scrollable`] is scrolled, publishing
+    /// a message only when the closure returns [`Some`].
+    pub fn on_scroll_maybe(
+        mut self,
+        f: impl Fn(Viewport) -> Option<Message> + 'a,
+    ) -> Self {
         self.on_scroll = Some(Box::new(f));
         self
     }
@@ -1802,13 +1812,16 @@ where
 
 fn notify_scroll<Message>(
     state: &mut State,
-    on_scroll: &Option<Box<dyn Fn(Viewport) -> Message + '_>>,
+    on_scroll: &Option<Box<dyn Fn(Viewport) -> Option<Message> + '_>>,
     bounds: Rectangle,
     content_bounds: Rectangle,
     shell: &mut Shell<'_, Message>,
 ) -> bool {
     if notify_viewport(state, on_scroll, bounds, content_bounds, shell) {
         state.last_scrolled = Some(Instant::now());
+        // Always request a redraw when the offset moved, even if `on_scroll`
+        // is unset or suppressed its message (e.g. trackpad scroll / thumb drag).
+        shell.request_redraw();
 
         true
     } else {
@@ -1818,7 +1831,7 @@ fn notify_scroll<Message>(
 
 fn notify_viewport<Message>(
     state: &mut State,
-    on_scroll: &Option<Box<dyn Fn(Viewport) -> Message + '_>>,
+    on_scroll: &Option<Box<dyn Fn(Viewport) -> Option<Message> + '_>>,
     bounds: Rectangle,
     content_bounds: Rectangle,
     shell: &mut Shell<'_, Message>,
@@ -1861,8 +1874,10 @@ fn notify_viewport<Message>(
 
     state.last_notified = Some(viewport);
 
-    if let Some(on_scroll) = on_scroll {
-        shell.publish(on_scroll(viewport));
+    if let Some(on_scroll) = on_scroll
+        && let Some(message) = on_scroll(viewport)
+    {
+        shell.publish(message);
     }
 
     true

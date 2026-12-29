@@ -72,6 +72,7 @@ pub struct Renderer {
 
     /// The textures groups are drawn into, kept from frame to frame.
     targets: Targets,
+    group: group::State,
 
     default_font: Font,
     default_text_size: Pixels,
@@ -100,6 +101,7 @@ impl Renderer {
     ) -> Self {
         Self {
             targets: Targets::default(),
+            group: group::State::new(&engine.device),
             default_font,
             default_text_size,
             layers: layer::Stack::new(),
@@ -673,26 +675,37 @@ impl Renderer {
     }
 }
 
+/// One offscreen render target and its cached group bind group.
+#[derive(Debug)]
+struct Target {
+    _texture: wgpu::Texture,
+    view: wgpu::TextureView,
+    bind_group: wgpu::BindGroup,
+}
+
 /// A texture groups are drawn into, kept from frame to frame.
 #[derive(Debug, Default)]
 struct Targets {
     size: Size<u32>,
-    scene: Option<(wgpu::Texture, wgpu::TextureView)>,
-    depths: Vec<(wgpu::Texture, wgpu::TextureView)>,
+    uniform_version: u64,
+    scene: Option<Target>,
+    depths: Vec<Target>,
     blur: Option<BlurTargets>,
 }
 
 #[derive(Debug)]
 struct BlurTargets {
     size: Size<u32>,
-    a: (wgpu::Texture, wgpu::TextureView),
-    b: (wgpu::Texture, wgpu::TextureView),
+    a: Target,
+    b: Target,
 }
 
 impl Targets {
     fn ensure(
         &mut self,
         device: &wgpu::Device,
+        pipeline: &group::Pipeline,
+        group_state: &group::State,
         format: wgpu::TextureFormat,
         size: Size<u32>,
         depths: usize,
@@ -701,16 +714,56 @@ impl Targets {
         if self.size != size {
             *self = Self::default();
             self.size = size;
+            self.uniform_version = group_state.version();
+        } else if self.uniform_version != group_state.version() {
+            // The dynamic uniform buffer grew: rebuild bind groups without
+            // reallocating the underlying textures.
+            self.uniform_version = group_state.version();
+            if let Some(target) = &mut self.scene {
+                target.bind_group = pipeline.create_bind_group(
+                    device,
+                    group_state,
+                    &target.view,
+                );
+            }
+            for target in &mut self.depths {
+                target.bind_group = pipeline.create_bind_group(
+                    device,
+                    group_state,
+                    &target.view,
+                );
+            }
+            if let Some(blur) = &mut self.blur {
+                blur.a.bind_group = pipeline.create_bind_group(
+                    device,
+                    group_state,
+                    &blur.a.view,
+                );
+                blur.b.bind_group = pipeline.create_bind_group(
+                    device,
+                    group_state,
+                    &blur.b.view,
+                );
+            }
         }
 
         if scene && self.scene.is_none() {
-            self.scene = Some(create_target(device, format, size, "scene"));
+            self.scene = Some(create_target(
+                device,
+                pipeline,
+                group_state,
+                format,
+                size,
+                "scene",
+            ));
         }
 
         while self.depths.len() < depths {
             let depth = self.depths.len();
             self.depths.push(create_target(
                 device,
+                pipeline,
+                group_state,
                 format,
                 size,
                 &format!("group.{depth}"),
@@ -723,9 +776,17 @@ impl Targets {
     fn blur_textures(
         &mut self,
         device: &wgpu::Device,
+        pipeline: &group::Pipeline,
+        group_state: &group::State,
         format: wgpu::TextureFormat,
         region: Size<u32>,
-    ) -> (wgpu::TextureView, wgpu::TextureView, Size<u32>) {
+    ) -> (
+        wgpu::TextureView,
+        wgpu::BindGroup,
+        wgpu::TextureView,
+        wgpu::BindGroup,
+        Size<u32>,
+    ) {
         let reusable = self.blur.as_ref().is_some_and(|blur| {
             blur.size.width >= region.width && blur.size.height >= region.height
         });
@@ -733,23 +794,45 @@ impl Targets {
         if !reusable {
             self.blur = Some(BlurTargets {
                 size: region,
-                a: create_target(device, format, region, "group.blur.a"),
-                b: create_target(device, format, region, "group.blur.b"),
+                a: create_target(
+                    device,
+                    pipeline,
+                    group_state,
+                    format,
+                    region,
+                    "group.blur.a",
+                ),
+                b: create_target(
+                    device,
+                    pipeline,
+                    group_state,
+                    format,
+                    region,
+                    "group.blur.b",
+                ),
             });
         }
 
         let blur = self.blur.as_ref().expect("blur textures are created");
 
-        (blur.a.1.clone(), blur.b.1.clone(), blur.size)
+        (
+            blur.a.view.clone(),
+            blur.a.bind_group.clone(),
+            blur.b.view.clone(),
+            blur.b.bind_group.clone(),
+            blur.size,
+        )
     }
 }
 
 fn create_target(
     device: &wgpu::Device,
+    pipeline: &group::Pipeline,
+    group_state: &group::State,
     format: wgpu::TextureFormat,
     size: Size<u32>,
     name: &str,
-) -> (wgpu::Texture, wgpu::TextureView) {
+) -> Target {
     let texture = device.create_texture(&wgpu::TextureDescriptor {
         label: Some(&format!("iced_wgpu.group.{name}")),
         size: wgpu::Extent3d {
@@ -767,8 +850,13 @@ fn create_target(
     });
 
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    let bind_group = pipeline.create_bind_group(device, group_state, &view);
 
-    (texture, view)
+    Target {
+        _texture: texture,
+        view,
+        bind_group,
+    }
 }
 
 fn clear_load(clear_color: Option<Color>) -> wgpu::LoadOp<wgpu::Color> {
@@ -891,33 +979,46 @@ impl Renderer {
         let has_backdrop =
             groups.iter().any(|group| group.effect.backdrop_blur > 0.0);
 
+        // Each group uses at most 5 uniform draws (1 capture + 2 blur + 2
+        // composite), plus 1 final scene blit when a backdrop is blurred.
+        let max_slots = groups.len() * 5 + usize::from(has_backdrop);
+        self.group.prepare_frame(&self.engine.device, max_slots);
+
         let mut targets = std::mem::take(&mut self.targets);
 
         targets.ensure(
             &self.engine.device,
+            &self.engine.group_pipeline,
+            &self.group,
             self.engine.format,
             physical_size,
             max_depth,
             has_backdrop,
         );
 
-        // Every view a render pass draws into is cloned into this list up
-        // front, so that no pass borrows anything that has to move while it is
+        // Every view and cached bind group a render pass uses is cloned up
+        // front, so no pass borrows anything that has to move while it is
         // open. The frame (or the scene texture) comes first, then one texture
         // per nesting depth.
-        let base = if has_backdrop {
-            targets
-                .scene
-                .as_ref()
-                .expect("the scene target is created")
-                .1
-                .clone()
+        let (base_view, scene_bind_group) = if has_backdrop {
+            let scene =
+                targets.scene.as_ref().expect("the scene target is created");
+            (scene.view.clone(), Some(scene.bind_group.clone()))
         } else {
-            frame.clone()
+            (frame.clone(), None)
         };
-        let views: Vec<wgpu::TextureView> = std::iter::once(base.clone())
-            .chain(targets.depths.iter().map(|(_, view)| view.clone()))
+        let views: Vec<wgpu::TextureView> = std::iter::once(base_view)
+            .chain(targets.depths.iter().map(|target| target.view.clone()))
             .collect();
+        let bind_groups: Vec<Option<wgpu::BindGroup>> =
+            std::iter::once(scene_bind_group)
+                .chain(
+                    targets
+                        .depths
+                        .iter()
+                        .map(|target| Some(target.bind_group.clone())),
+                )
+                .collect();
 
         let mut stack: Vec<Open> = Vec::new();
         let mut pass_view = 0;
@@ -945,20 +1046,40 @@ impl Renderer {
             if !closes.is_empty() {
                 let _ = ManuallyDrop::into_inner(render_pass);
 
-                for _ in closes {
+                let (last_close, prior_closes) =
+                    (closes.len() - 1, closes.len() - 1);
+                let _ = last_close;
+
+                for _ in 0..prior_closes {
                     let open = stack.pop().expect("groups are balanced");
 
                     if let Some(scissor) = open.scissor {
-                        let parent = match stack.last() {
-                            Some(parent) => parent.depth + 1,
-                            None => 0,
+                        let (parent, parent_load) = match stack.last_mut() {
+                            Some(parent) => {
+                                let load = if parent.cleared {
+                                    wgpu::LoadOp::Load
+                                } else {
+                                    parent.cleared = true;
+                                    wgpu::LoadOp::Clear(
+                                        wgpu::Color::TRANSPARENT,
+                                    )
+                                };
+                                (parent.depth + 1, load)
+                            }
+                            None => (0, wgpu::LoadOp::Load),
                         };
 
-                        self.composite_group(
+                        let _ = composite_group_and_keep(
+                            &self.engine.device,
+                            &self.engine.group_pipeline,
+                            self.engine.format,
+                            &mut self.group,
                             encoder,
                             &mut targets,
                             &views,
+                            &bind_groups,
                             parent,
+                            parent_load,
                             physical_size,
                             physical_bounds,
                             &open,
@@ -968,8 +1089,10 @@ impl Renderer {
                     }
                 }
 
-                // Reopen a pass on whatever target is current now, clearing a
-                // group's texture on its first use.
+                // Composite the final close and keep its parent render pass open
+                // when more layers remain, avoiding a redundant Store + Load
+                // pass transition on the parent target.
+                let open = stack.pop().expect("groups are balanced");
                 let (view, load) = match stack.last_mut() {
                     Some(top) => {
                         let load = if top.cleared {
@@ -978,18 +1101,63 @@ impl Renderer {
                             top.cleared = true;
                             wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
                         };
-
                         (top.depth + 1, load)
                     }
                     None => (0, wgpu::LoadOp::Load),
                 };
 
+                let pass = if let Some(scissor) = open.scissor
+                    && open.effect.opacity > 0.0
+                {
+                    if index < layers.len() {
+                        composite_group_and_keep(
+                            &self.engine.device,
+                            &self.engine.group_pipeline,
+                            self.engine.format,
+                            &mut self.group,
+                            encoder,
+                            &mut targets,
+                            &views,
+                            &bind_groups,
+                            view,
+                            load,
+                            physical_size,
+                            physical_bounds,
+                            &open,
+                            scissor,
+                            scale_factor,
+                        )
+                        .expect("opacity > 0 always returns a pass")
+                    } else {
+                        let _ = composite_group_and_keep(
+                            &self.engine.device,
+                            &self.engine.group_pipeline,
+                            self.engine.format,
+                            &mut self.group,
+                            encoder,
+                            &mut targets,
+                            &views,
+                            &bind_groups,
+                            view,
+                            load,
+                            physical_size,
+                            physical_bounds,
+                            &open,
+                            scissor,
+                            scale_factor,
+                        );
+                        begin_render_pass(
+                            encoder,
+                            &views[view],
+                            wgpu::LoadOp::Load,
+                        )
+                    }
+                } else {
+                    begin_render_pass(encoder, &views[view], load)
+                };
+
                 pass_view = view;
-                render_pass = ManuallyDrop::new(begin_render_pass(
-                    encoder,
-                    &views[view],
-                    load,
-                ));
+                render_pass = ManuallyDrop::new(pass);
             }
 
             for &group in opens {
@@ -1209,12 +1377,14 @@ impl Renderer {
             };
 
             self.engine.group_pipeline.composite(
-                &self.engine.device,
+                &mut self.group,
                 encoder,
                 frame,
                 wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
                 &[group::Draw {
-                    source: &views[0],
+                    bind_group: bind_groups[0]
+                        .as_ref()
+                        .expect("scene bind group exists"),
                     rect: full,
                     source_rect: full,
                     radii: [0.0; 4],
@@ -1226,154 +1396,166 @@ impl Renderer {
             );
         }
 
+        self.group.flush(&self.engine.queue);
         self.targets = targets;
     }
+}
 
-    /// Puts a closed group back onto its parent, blurring its backdrop first if
-    /// it has one.
-    #[allow(clippy::too_many_arguments)]
-    fn composite_group(
-        &self,
-        encoder: &mut wgpu::CommandEncoder,
-        targets: &mut Targets,
-        views: &[wgpu::TextureView],
-        parent: usize,
-        physical_size: Size<u32>,
-        physical_bounds: Rectangle,
-        open: &Open,
-        scissor: Rectangle<u32>,
-        scale_factor: f32,
-    ) {
-        if open.effect.opacity <= 0.0 {
-            return;
-        }
-
-        let content = &views[open.depth + 1];
-        let parent = &views[parent];
-        let corner_radii = radii(open.effect.border_radius, scale_factor);
-        let inverse = Transformation::scale(scale_factor)
-            * open.effect.transform.inverse()
-            * Transformation::scale(1.0 / scale_factor);
-        let full = Rectangle {
-            x: 0.0,
-            y: 0.0,
-            width: physical_size.width as f32,
-            height: physical_size.height as f32,
-        };
-
-        let pipeline = &self.engine.group_pipeline;
-        let device = &self.engine.device;
-
-        if open.effect.backdrop_blur > 0.0 {
-            let sigma = open.effect.backdrop_blur * scale_factor;
-
-            // Capture a little beyond the group, so that the blur reads real
-            // pixels at its edges instead of clamping to the group's own.
-            let padding = 3.0 * sigma;
-            let capture = Rectangle {
-                x: open.bounds.x - padding,
-                y: open.bounds.y - padding,
-                width: open.bounds.width + padding * 2.0,
-                height: open.bounds.height + padding * 2.0,
-            };
-            let capture = capture
-                .intersection(&physical_bounds)
-                .unwrap_or(open.bounds);
-
-            let downscale = blur_downscale(sigma);
-            let region = Size::new(
-                ((capture.width / downscale as f32).ceil() as u32).max(1),
-                ((capture.height / downscale as f32).ceil() as u32).max(1),
-            );
-
-            let (a, b, frame) =
-                targets.blur_textures(device, self.engine.format, region);
-
-            let region = [region.width as f32, region.height as f32];
-            let frame = [frame.width as f32, frame.height as f32];
-            let sigma = sigma / downscale as f32;
-
-            pipeline.capture(
-                device,
-                encoder,
-                &a,
-                frame,
-                region,
-                &views[0],
-                capture,
-                [physical_size.width as f32, physical_size.height as f32],
-            );
-
-            pipeline.blur(
-                device,
-                encoder,
-                &b,
-                &a,
-                region,
-                frame,
-                [1.0, 0.0],
-                sigma,
-            );
-            pipeline.blur(
-                device,
-                encoder,
-                &a,
-                &b,
-                region,
-                frame,
-                [0.0, 1.0],
-                sigma,
-            );
-
-            pipeline.composite(
-                device,
-                encoder,
-                parent,
-                wgpu::LoadOp::Load,
-                &[
-                    group::Draw {
-                        source: &a,
-                        rect: open.bounds,
-                        source_rect: capture,
-                        radii: corner_radii,
-                        opacity: open.effect.opacity,
-                        over_source: true,
-                        inverse,
-                        scissor,
-                    },
-                    group::Draw {
-                        source: content,
-                        rect: open.bounds,
-                        source_rect: full,
-                        radii: corner_radii,
-                        opacity: open.effect.opacity,
-                        over_source: false,
-                        inverse,
-                        scissor,
-                    },
-                ],
-            );
-
-            return;
-        }
-
-        pipeline.composite(
-            device,
-            encoder,
-            parent,
-            wgpu::LoadOp::Load,
-            &[group::Draw {
-                source: content,
-                rect: open.bounds,
-                source_rect: full,
-                radii: corner_radii,
-                opacity: open.effect.opacity,
-                over_source: false,
-                inverse,
-                scissor,
-            }],
-        );
+/// Puts a closed group back onto its parent and returns the open parent
+/// render pass so the caller can continue drawing into it without an extra
+/// Store + Load transition.
+#[allow(clippy::too_many_arguments)]
+fn composite_group_and_keep<'a>(
+    device: &wgpu::Device,
+    pipeline: &group::Pipeline,
+    format: wgpu::TextureFormat,
+    group_state: &mut group::State,
+    encoder: &'a mut wgpu::CommandEncoder,
+    targets: &mut Targets,
+    views: &'a [wgpu::TextureView],
+    bind_groups: &[Option<wgpu::BindGroup>],
+    parent: usize,
+    parent_load: wgpu::LoadOp<wgpu::Color>,
+    physical_size: Size<u32>,
+    physical_bounds: Rectangle,
+    open: &Open,
+    scissor: Rectangle<u32>,
+    scale_factor: f32,
+) -> Option<wgpu::RenderPass<'a>> {
+    if open.effect.opacity <= 0.0 {
+        return None;
     }
+
+    let content_bg = bind_groups[open.depth + 1]
+        .as_ref()
+        .expect("group depth bind group exists");
+    let parent_view = &views[parent];
+    let corner_radii = radii(open.effect.border_radius, scale_factor);
+    let inverse = Transformation::scale(scale_factor)
+        * open.effect.transform.inverse()
+        * Transformation::scale(1.0 / scale_factor);
+    let full = Rectangle {
+        x: 0.0,
+        y: 0.0,
+        width: physical_size.width as f32,
+        height: physical_size.height as f32,
+    };
+
+    if open.effect.backdrop_blur > 0.0 {
+        let sigma = open.effect.backdrop_blur * scale_factor;
+
+        // Capture a little beyond the group, so that the blur reads real
+        // pixels at its edges instead of clamping to the group's own.
+        let padding = 3.0 * sigma;
+        let capture = Rectangle {
+            x: open.bounds.x - padding,
+            y: open.bounds.y - padding,
+            width: open.bounds.width + padding * 2.0,
+            height: open.bounds.height + padding * 2.0,
+        };
+        let capture = capture
+            .intersection(&physical_bounds)
+            .unwrap_or(open.bounds);
+
+        let downscale = blur_downscale(sigma);
+        let region = Size::new(
+            ((capture.width / downscale as f32).ceil() as u32).max(1),
+            ((capture.height / downscale as f32).ceil() as u32).max(1),
+        );
+
+        let (a_view, a_bg, b_view, b_bg, frame) = targets.blur_textures(
+            device,
+            pipeline,
+            group_state,
+            format,
+            region,
+        );
+
+        let region = [region.width as f32, region.height as f32];
+        let frame = [frame.width as f32, frame.height as f32];
+        let sigma = sigma / downscale as f32;
+        let scene_bg =
+            bind_groups[0].as_ref().expect("scene bind group exists");
+
+        pipeline.capture(
+            group_state,
+            encoder,
+            &a_view,
+            frame,
+            region,
+            scene_bg,
+            capture,
+            [physical_size.width as f32, physical_size.height as f32],
+        );
+
+        pipeline.blur(
+            group_state,
+            encoder,
+            &b_view,
+            &a_bg,
+            region,
+            frame,
+            [1.0, 0.0],
+            sigma,
+        );
+        pipeline.blur(
+            group_state,
+            encoder,
+            &a_view,
+            &b_bg,
+            region,
+            frame,
+            [0.0, 1.0],
+            sigma,
+        );
+
+        let mut pass = begin_render_pass(encoder, parent_view, parent_load);
+        pipeline.composite_into(
+            group_state,
+            &mut pass,
+            &[
+                group::Draw {
+                    bind_group: &a_bg,
+                    rect: open.bounds,
+                    source_rect: capture,
+                    radii: corner_radii,
+                    opacity: open.effect.opacity,
+                    over_source: true,
+                    inverse,
+                    scissor,
+                },
+                group::Draw {
+                    bind_group: content_bg,
+                    rect: open.bounds,
+                    source_rect: full,
+                    radii: corner_radii,
+                    opacity: open.effect.opacity,
+                    over_source: false,
+                    inverse,
+                    scissor,
+                },
+            ],
+        );
+
+        return Some(pass);
+    }
+
+    let mut pass = begin_render_pass(encoder, parent_view, parent_load);
+    pipeline.composite_into(
+        group_state,
+        &mut pass,
+        &[group::Draw {
+            bind_group: content_bg,
+            rect: open.bounds,
+            source_rect: full,
+            radii: corner_radii,
+            opacity: open.effect.opacity,
+            over_source: false,
+            inverse,
+            scissor,
+        }],
+    );
+    Some(pass)
 }
 
 impl core::Renderer for Renderer {

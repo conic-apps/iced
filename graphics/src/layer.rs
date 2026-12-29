@@ -181,7 +181,20 @@ impl<T: Layer> Stack<T> {
 
         let parent = self.active_groups.last().copied();
         let id = self.groups.len();
-        let transformed = bounds * self.transformation();
+        let current_transform = self.transformation();
+        let transformed = bounds * current_transform;
+        let effect = if effect.transform != Transformation::IDENTITY
+            && current_transform != Transformation::IDENTITY
+        {
+            Group {
+                transform: current_transform
+                    * effect.transform
+                    * current_transform.inverse(),
+                ..effect
+            }
+        } else {
+            effect
+        };
         let destination = if effect.transform == Transformation::IDENTITY {
             transformed
         } else {

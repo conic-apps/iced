@@ -1,3 +1,5 @@
+#[cfg(target_os = "macos")]
+mod display_link;
 mod state;
 
 use state::State;
@@ -60,6 +62,10 @@ where
         let state = State::new(program, id, &window, system_theme);
         let surface_size = state.physical_size();
         let surface_version = state.surface_version();
+
+        #[cfg(target_os = "macos")]
+        let display_link = display_link::DisplayLink::try_new(&window);
+
         let surface = compositor.create_surface(
             window.clone(),
             surface_size.width,
@@ -81,6 +87,8 @@ where
                 renderer,
                 mouse_interaction: mouse::Interaction::None,
                 redraw_at: None,
+                #[cfg(target_os = "macos")]
+                display_link,
                 preedit: None,
                 ime_state: None,
             },
@@ -185,6 +193,8 @@ where
     pub resize_until: Option<Instant>,
     pub renderer: P::Renderer,
     pub redraw_at: Option<Instant>,
+    #[cfg(target_os = "macos")]
+    display_link: Option<display_link::DisplayLink>,
     preedit: Option<Preedit<P::Renderer>>,
     ime_state: Option<(Rectangle, input_method::Purpose)>,
 }
@@ -213,6 +223,13 @@ where
     pub fn request_redraw(&mut self, redraw_request: RedrawRequest) {
         match redraw_request {
             RedrawRequest::NextFrame => {
+                #[cfg(target_os = "macos")]
+                if let Some(display_link) = &self.display_link {
+                    display_link.request_next_frame();
+                    self.redraw_at = None;
+                    return;
+                }
+
                 self.raw.request_redraw();
                 self.redraw_at = None;
             }
@@ -221,6 +238,19 @@ where
             }
             RedrawRequest::Wait => {}
         }
+    }
+
+    /// Requests a redraw for a state/UI update: when a macOS display link is
+    /// present, paces the redraw against the display's hardware vblank so
+    /// frames stay synchronized without double-presenting within one refresh.
+    pub fn request_redraw_paced(&mut self) {
+        #[cfg(target_os = "macos")]
+        if let Some(display_link) = &self.display_link {
+            display_link.request_next_frame();
+            return;
+        }
+
+        self.raw.request_redraw();
     }
 
     pub fn request_input_method(&mut self, input_method: InputMethod) {

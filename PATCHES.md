@@ -63,6 +63,21 @@ centres its content.
 - `iced_core::mouse::Event::PinchGesture` / `PinchPhase` (forwarded from
   `winit::event::WindowEvent::PinchGesture` in `iced_winit`): delivers trackpad
   magnification gestures to widgets.
+- Frame pacing & swapchain (`iced_winit`, `iced_wgpu`):
+  triple-buffered swapchain (`desired_maximum_frame_latency = 2`) with
+  `AutoVsync` (`displaySyncEnabled = YES` on Metal) and a macOS 14+
+  `CADisplayLink` redraw pacer (`window/display_link.rs`, with a short idle
+  grace window) so ProMotion displays stay locked to hardware vblank at full
+  refresh rate without scanout jitter or `nextDrawable` stalls.
+- Renderer & widget hot paths (`iced_wgpu`, `iced_widget`, `iced_graphics`):
+  persistent dynamic-offset uniform pool and cached target bind groups in
+  `group.rs`, keeping parent render passes open across group closes; GPU-side
+  `copy_texture_to_texture` text atlas growth (`1024` initial mask size) and
+  physical-pixel text-origin snapping; `Animate` redraw-anchored clocks and
+  GPU group transforms when fading; `Scrollable::on_scroll_maybe` (with
+  unconditional redraw requests when the viewport offset moves) and
+  `MouseArea::capture_scroll` / `capture_press` to avoid redundant view
+  rebuilds.
 
 Renderer backends that do not implement the new methods (tiny-skia) ignore
 groups and draw their contents as if the group were not there.

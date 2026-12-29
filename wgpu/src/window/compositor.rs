@@ -15,8 +15,7 @@ pub struct Compositor {
     alpha_mode: wgpu::CompositeAlphaMode,
     engine: Engine,
     settings: Settings,
-    /// How many frames may be queued for presentation; raised while the window is
-    /// being resized, where a transaction-bound drawable is not returned as soon.
+    /// How many frames may be queued for presentation.
     maximum_frame_latency: u32,
     /// Whether the last `set_resizing` opened a resize bracket.
     resizing: bool,
@@ -200,7 +199,7 @@ impl Compositor {
                         alpha_mode,
                         engine,
                         settings,
-                        maximum_frame_latency: 1,
+                        maximum_frame_latency: 2,
                         resizing: false,
                         configured_size: (0, 0),
                     });
@@ -422,8 +421,8 @@ impl graphics::Compositor for Compositor {
     ) -> Result<(), compositor::SurfaceError> {
         // The bracket is over and the transaction is off; the frame the resize
         // left can be given back now that nothing holds it.
-        if !self.resizing && self.maximum_frame_latency != 1 {
-            self.maximum_frame_latency = 1;
+        if !self.resizing && self.maximum_frame_latency != 2 {
+            self.maximum_frame_latency = 2;
 
             let (width, height) = self.configured_size;
             if width > 0 && height > 0 {

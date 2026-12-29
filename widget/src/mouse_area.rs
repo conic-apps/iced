@@ -26,6 +26,8 @@ pub struct MouseArea<
     on_middle_press: Option<Message>,
     on_middle_release: Option<Message>,
     on_scroll: Option<Box<dyn Fn(mouse::ScrollDelta) -> Message + 'a>>,
+    capture_scroll: bool,
+    capture_press: bool,
     on_enter: Option<Message>,
     on_move: Option<Box<dyn Fn(Point) -> Message + 'a>>,
     on_exit: Option<Message>,
@@ -101,6 +103,20 @@ impl<'a, Message, Theme, Renderer> MouseArea<'a, Message, Theme, Renderer> {
         self
     }
 
+    /// Captures scroll wheel events over the area without publishing a message.
+    #[must_use]
+    pub fn capture_scroll(mut self) -> Self {
+        self.capture_scroll = true;
+        self
+    }
+
+    /// Captures left mouse press events over the area without publishing a message.
+    #[must_use]
+    pub fn capture_press(mut self) -> Self {
+        self.capture_press = true;
+        self
+    }
+
     /// The message to emit when the mouse enters the area.
     #[must_use]
     pub fn on_enter(mut self, message: Message) -> Self {
@@ -154,6 +170,8 @@ impl<'a, Message, Theme, Renderer> MouseArea<'a, Message, Theme, Renderer> {
             on_middle_press: None,
             on_middle_release: None,
             on_scroll: None,
+            capture_scroll: false,
+            capture_press: false,
             on_enter: None,
             on_move: None,
             on_exit: None,
@@ -376,6 +394,8 @@ fn update<Message: Clone, Theme, Renderer>(
             if let Some(message) = widget.on_press.as_ref() {
                 shell.publish(message.clone());
                 shell.capture_event();
+            } else if widget.capture_press {
+                shell.capture_event();
             }
 
             if let Some(position) = cursor_position
@@ -429,6 +449,8 @@ fn update<Message: Clone, Theme, Renderer>(
         Event::Mouse(mouse::Event::WheelScrolled { delta }) => {
             if let Some(on_scroll) = widget.on_scroll.as_ref() {
                 shell.publish(on_scroll(*delta));
+                shell.capture_event();
+            } else if widget.capture_scroll {
                 shell.capture_event();
             }
         }

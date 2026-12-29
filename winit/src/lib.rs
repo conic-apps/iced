@@ -749,7 +749,7 @@ async fn run_instance<P>(
                             if let Some(redraw_at) = window.redraw_at
                                 && redraw_at <= now
                             {
-                                window.raw.request_redraw();
+                                window.request_redraw_paced();
                                 window.redraw_at = None;
                             }
                         }
@@ -927,7 +927,7 @@ async fn run_instance<P>(
                                         continue;
                                     }
 
-                                    window.raw.request_redraw();
+                                    window.request_redraw_paced();
                                 }
 
                                 let Some(next_compositor) = compositor.as_mut()
@@ -1304,7 +1304,7 @@ async fn run_instance<P>(
                             }
 
                             for (_id, window) in window_manager.iter_mut() {
-                                window.raw.request_redraw();
+                                window.request_redraw_paced();
                             }
                         }
 
@@ -1734,7 +1734,7 @@ fn run_action<'a, P, C>(
             }
             window::Action::RedrawAll => {
                 for (_id, window) in window_manager.iter_mut() {
-                    window.raw.request_redraw();
+                    window.request_redraw_paced();
                 }
             }
             window::Action::RelayoutAll => {
@@ -1749,7 +1749,7 @@ fn run_action<'a, P, C>(
                         );
                     }
 
-                    window.raw.request_redraw();
+                    window.request_redraw_paced();
                 }
             }
         },
@@ -1855,7 +1855,7 @@ fn run_action<'a, P, C>(
                     ),
                 );
 
-                window.raw.request_redraw();
+                window.request_redraw_paced();
             }
         }
         Action::Exit => {

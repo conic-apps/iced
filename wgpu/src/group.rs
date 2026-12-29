@@ -8,6 +8,8 @@
 //! size, blurred apart along each axis, and put back under the group.
 use bytemuck::{Pod, Zeroable};
 use std::borrow::Cow;
+use std::mem;
+use std::num::NonZeroU64;
 
 use iced_graphics::core::{Rectangle, Transformation};
 
@@ -21,11 +23,89 @@ pub struct Pipeline {
     sampler: wgpu::Sampler,
 }
 
+/// Persistent per-renderer uniform storage for group composites and backdrop
+/// blurs, eliminating per-group buffer and bind-group allocations each frame.
+#[derive(Debug)]
+pub struct State {
+    stride: usize,
+    capacity: usize,
+    uniforms: wgpu::Buffer,
+    staging: Vec<u8>,
+    version: u64,
+}
+
+impl State {
+    const INITIAL_CAPACITY: usize = 64;
+
+    pub fn new(device: &wgpu::Device) -> Self {
+        let align =
+            device.limits().min_uniform_buffer_offset_alignment as usize;
+        let max_uniform = mem::size_of::<CompositeUniform>()
+            .max(mem::size_of::<BlurUniform>());
+        let stride = max_uniform.next_multiple_of(align.max(1));
+        let capacity = Self::INITIAL_CAPACITY;
+        let uniforms = create_uniform_buffer(device, capacity * stride);
+
+        Self {
+            stride,
+            capacity,
+            uniforms,
+            staging: Vec::with_capacity(capacity * stride),
+            version: 1,
+        }
+    }
+
+    /// Clears the frame's staged uniforms and ensures the GPU buffer can hold
+    /// at least `slots` draws without reallocating mid-frame.
+    pub fn prepare_frame(&mut self, device: &wgpu::Device, slots: usize) {
+        self.staging.clear();
+
+        if slots > self.capacity {
+            self.capacity = slots.next_power_of_two();
+            self.uniforms =
+                create_uniform_buffer(device, self.capacity * self.stride);
+            self.version += 1;
+        }
+    }
+
+    /// Monotonic version of the backing uniform buffer; cached bind groups
+    /// rebuild only when this changes.
+    pub fn version(&self) -> u64 {
+        self.version
+    }
+
+    /// The uniform buffer slice size bound to each dynamic-offset bind group.
+    pub fn binding(&self) -> wgpu::BindingResource<'_> {
+        wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+            buffer: &self.uniforms,
+            offset: 0,
+            size: NonZeroU64::new(self.stride as u64),
+        })
+    }
+
+    /// Stages one uniform payload and returns its dynamic byte offset.
+    pub fn push(&mut self, uniform: &[u8]) -> u32 {
+        debug_assert!(uniform.len() <= self.stride);
+        let offset = self.staging.len();
+        self.staging.extend_from_slice(uniform);
+        self.staging.resize(offset + self.stride, 0);
+        offset as u32
+    }
+
+    /// Uploads all staged uniforms for the frame in a single queue write.
+    pub fn flush(&self, queue: &wgpu::Queue) {
+        if !self.staging.is_empty() {
+            queue.write_buffer(&self.uniforms, 0, &self.staging);
+        }
+    }
+}
+
 /// One texture put back onto a target.
 #[derive(Debug)]
 pub struct Draw<'a> {
-    /// The texture to put back.
-    pub source: &'a wgpu::TextureView,
+    /// The bind group for the texture to put back (sampler + dynamic uniform +
+    /// source texture view).
+    pub bind_group: &'a wgpu::BindGroup,
     /// The group's bounds, in the target's physical pixels.
     pub rect: Rectangle,
     /// Where the texture is, in the target's physical pixels: the whole target
@@ -96,7 +176,7 @@ impl Pipeline {
                         visibility: wgpu::ShaderStages::FRAGMENT,
                         ty: wgpu::BindingType::Buffer {
                             ty: wgpu::BufferBindingType::Uniform,
-                            has_dynamic_offset: false,
+                            has_dynamic_offset: true,
                             min_binding_size: None,
                         },
                         count: None,
@@ -185,10 +265,77 @@ impl Pipeline {
         }
     }
 
+    /// Creates a reusable bind group pairing `state`'s uniform buffer with
+    /// `texture`.
+    pub fn create_bind_group(
+        &self,
+        device: &wgpu::Device,
+        state: &State,
+        texture: &wgpu::TextureView,
+    ) -> wgpu::BindGroup {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("iced_wgpu.group.bind_group"),
+            layout: &self.layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: state.binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(texture),
+                },
+            ],
+        })
+    }
+
+    /// Draws the given composite quads into an already-open render pass.
+    pub fn composite_into(
+        &self,
+        state: &mut State,
+        pass: &mut wgpu::RenderPass<'_>,
+        draws: &[Draw<'_>],
+    ) {
+        if draws.is_empty() {
+            return;
+        }
+
+        pass.set_pipeline(&self.composite);
+
+        for draw in draws {
+            let uniform = CompositeUniform {
+                rect: rect_array(draw.rect),
+                source: rect_array(draw.source_rect),
+                radii: draw.radii,
+                params: [
+                    draw.opacity,
+                    if draw.over_source { 1.0 } else { 0.0 },
+                    0.0,
+                    0.0,
+                ],
+                inverse: *draw.inverse.as_ref(),
+            };
+
+            let offset = state.push(bytemuck::bytes_of(&uniform));
+            pass.set_bind_group(0, draw.bind_group, &[offset]);
+            pass.set_scissor_rect(
+                draw.scissor.x,
+                draw.scissor.y,
+                draw.scissor.width,
+                draw.scissor.height,
+            );
+            pass.draw(0..6, 0..1);
+        }
+    }
+
     /// Puts the given textures back onto `target`, in order, in one pass.
     pub fn composite(
         &self,
-        device: &wgpu::Device,
+        state: &mut State,
         encoder: &mut wgpu::CommandEncoder,
         target: &wgpu::TextureView,
         load: wgpu::LoadOp<wgpu::Color>,
@@ -214,51 +361,20 @@ impl Pipeline {
             occlusion_query_set: None,
         });
 
-        pass.set_pipeline(&self.composite);
-
-        for draw in draws {
-            let uniform = CompositeUniform {
-                rect: rect_array(draw.rect),
-                source: rect_array(draw.source_rect),
-                radii: draw.radii,
-                params: [
-                    draw.opacity,
-                    if draw.over_source { 1.0 } else { 0.0 },
-                    0.0,
-                    0.0,
-                ],
-                inverse: *draw.inverse.as_ref(),
-            };
-
-            let bind_group =
-                self.bind(device, bytemuck::bytes_of(&uniform), draw.source);
-
-            pass.set_bind_group(0, &bind_group, &[]);
-
-            pass.set_scissor_rect(
-                draw.scissor.x,
-                draw.scissor.y,
-                draw.scissor.width,
-                draw.scissor.height,
-            );
-
-            pass.draw(0..6, 0..1);
-        }
+        self.composite_into(state, &mut pass, draws);
     }
 
     /// Captures `capture` (in `source`'s physical pixels) into `target`, at
     /// `region` pixels.
-    ///
-    /// The region is the target's whole size while it is first used; a target
-    /// reused for a smaller region keeps its allocation.
+    #[allow(clippy::too_many_arguments)]
     pub fn capture(
         &self,
-        device: &wgpu::Device,
+        state: &mut State,
         encoder: &mut wgpu::CommandEncoder,
         target: &wgpu::TextureView,
         frame: [f32; 2],
         region: [f32; 2],
-        source: &wgpu::TextureView,
+        source: &wgpu::BindGroup,
         capture: Rectangle,
         target_size: [f32; 2],
     ) {
@@ -273,7 +389,7 @@ impl Pipeline {
         };
 
         self.blur_pass(
-            device,
+            state,
             encoder,
             "iced_wgpu.group.capture",
             &self.capture,
@@ -289,10 +405,10 @@ impl Pipeline {
     #[allow(clippy::too_many_arguments)]
     pub fn blur(
         &self,
-        device: &wgpu::Device,
+        state: &mut State,
         encoder: &mut wgpu::CommandEncoder,
         target: &wgpu::TextureView,
-        source: &wgpu::TextureView,
+        source: &wgpu::BindGroup,
         region: [f32; 2],
         frame: [f32; 2],
         direction: [f32; 2],
@@ -309,7 +425,7 @@ impl Pipeline {
         };
 
         self.blur_pass(
-            device,
+            state,
             encoder,
             "iced_wgpu.group.blur",
             &self.blur,
@@ -323,16 +439,16 @@ impl Pipeline {
     #[allow(clippy::too_many_arguments)]
     fn blur_pass(
         &self,
-        device: &wgpu::Device,
+        state: &mut State,
         encoder: &mut wgpu::CommandEncoder,
         label: &'static str,
         pipeline: &wgpu::RenderPipeline,
         target: &wgpu::TextureView,
         region: [f32; 2],
-        source: &wgpu::TextureView,
+        source: &wgpu::BindGroup,
         uniform: &[u8],
     ) {
-        let bind_group = self.bind(device, uniform, source);
+        let offset = state.push(uniform);
 
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some(label),
@@ -351,50 +467,20 @@ impl Pipeline {
         });
 
         pass.set_pipeline(pipeline);
-        pass.set_bind_group(0, &bind_group, &[]);
+        pass.set_bind_group(0, source, &[offset]);
         pass.set_viewport(0.0, 0.0, region[0], region[1], 0.0, 1.0);
         pass.set_scissor_rect(0, 0, region[0] as u32, region[1] as u32);
         pass.draw(0..6, 0..1);
     }
+}
 
-    fn bind(
-        &self,
-        device: &wgpu::Device,
-        uniform: &[u8],
-        texture: &wgpu::TextureView,
-    ) -> wgpu::BindGroup {
-        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("iced_wgpu.group.uniform"),
-            size: uniform.len() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: true,
-        });
-
-        buffer
-            .slice(..)
-            .get_mapped_range_mut()
-            .copy_from_slice(uniform);
-        buffer.unmap();
-
-        device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("iced_wgpu.group.bind_group"),
-            layout: &self.layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::Sampler(&self.sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: buffer.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::TextureView(texture),
-                },
-            ],
-        })
-    }
+fn create_uniform_buffer(device: &wgpu::Device, size: usize) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("iced_wgpu.group.uniforms"),
+        size: size as u64,
+        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    })
 }
 
 fn rect_array(rect: Rectangle) -> [f32; 4] {
