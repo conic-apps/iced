@@ -481,7 +481,13 @@ impl FreeTypeRasterizer {
         let mut face = ptr::null_mut();
 
         let status = unsafe {
-            (api.new_memory_face)(self.library, data.as_ptr(), len, face_index, &mut face)
+            (api.new_memory_face)(
+                self.library,
+                data.as_ptr(),
+                len,
+                face_index,
+                &mut face,
+            )
         };
 
         let loaded = if status == 0 && !face.is_null() {
