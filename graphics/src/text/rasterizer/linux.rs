@@ -477,16 +477,11 @@ impl FreeTypeRasterizer {
 
         let data: Box<[u8]> = font.data().to_vec().into_boxed_slice();
         let len = FtLong::try_from(data.len()).ok()?;
+        let face_index = FtLong::try_from(face_index).ok()?;
         let mut face = ptr::null_mut();
 
         let status = unsafe {
-            (api.new_memory_face)(
-                self.library,
-                data.as_ptr(),
-                len,
-                FtLong::from(face_index),
-                &mut face,
-            )
+            (api.new_memory_face)(self.library, data.as_ptr(), len, face_index, &mut face)
         };
 
         let loaded = if status == 0 && !face.is_null() {
