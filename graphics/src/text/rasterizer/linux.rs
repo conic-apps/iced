@@ -1,13 +1,14 @@
 #![allow(unsafe_code)]
 
 use std::ffi::{
-    CStr, c_char, c_int, c_long, c_short, c_uint, c_ulong, c_ushort, c_void,
+    CStr, c_char, c_int, c_long, c_short, c_uint, c_ushort, c_void,
 };
 use std::ptr;
+use std::sync::Arc;
 
 use cosmic_text::{
-    CacheKey, CacheKeyFlags, FontSystem, Placement, SwashContent, SwashImage,
-    fontdb,
+    CacheKey, CacheKeyFlags, Font, FontSystem, Placement, SwashContent,
+    SwashImage, fontdb,
 };
 use rustc_hash::FxHashMap;
 
@@ -15,7 +16,6 @@ use super::empty_mask_image;
 
 type FtError = c_int;
 type FtLong = c_long;
-type FtUlong = c_ulong;
 type FtFixed = c_long;
 type FtPos = c_long;
 type FtInt = c_int;
@@ -220,9 +220,9 @@ unsafe fn load_sym<T>(handle: *mut c_void, name: &CStr) -> Option<T> {
 }
 
 struct LoadedFace {
-    /// Kept alive for the lifetime of `face` because `FT_New_Memory_Face` does
-    /// not copy the font buffer.
-    _data: Box<[u8]>,
+    /// Kept alive for the lifetime of `face` because `FT_New_Memory_Face`
+    /// borrows the font bytes directly without copying.
+    _font: Arc<Font>,
     face: FtFace,
     last_weight: Option<u16>,
 }
@@ -475,7 +475,7 @@ impl FreeTypeRasterizer {
         let face_index = font_system.db().face(font_id)?.index;
         let font = font_system.get_font(font_id, fontdb::Weight(weight))?;
 
-        let data: Box<[u8]> = font.data().to_vec().into_boxed_slice();
+        let data = font.data();
         let len = FtLong::try_from(data.len()).ok()?;
         let face_index = FtLong::try_from(face_index).ok()?;
         let mut face = ptr::null_mut();
@@ -492,7 +492,7 @@ impl FreeTypeRasterizer {
 
         let loaded = if status == 0 && !face.is_null() {
             Some(LoadedFace {
-                _data: data,
+                _font: font,
                 face,
                 last_weight: None,
             })

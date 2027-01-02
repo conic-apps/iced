@@ -47,7 +47,11 @@ centres its content.
   each CSS weight stop covered by a variable font's `wght` axis, and promotes
   non-default weights of those variable families to `Shaping::Advanced` so
   `cosmic-text` matches the family instead of falling back and applies varied
-  glyph advances.
+  glyph advances. On Unix (Linux/BSD), `font_system()` also registers CSS
+  weight stops on system variable fonts and static fallback families and uses
+  an extended `UnixFallback` list (covering common CJK families and full-width
+  punctuation) so CJK shaping hits preset fallbacks directly instead of
+  scanning every system face.
 - `iced_graphics::text::rasterizer` & `iced_wgpu::text` / `iced_tiny_skia::text`:
   monochrome glyphs are rasterized through each platform's native scaler
   (CoreText + CoreGraphics font smoothing on macOS, DirectWrite on Windows,

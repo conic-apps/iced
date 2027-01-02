@@ -4,6 +4,9 @@ pub mod editor;
 pub mod paragraph;
 pub mod rasterizer;
 
+#[cfg(all(unix, not(any(target_os = "android", target_os = "macos"))))]
+mod unix_fallback;
+
 pub use cache::Cache;
 pub use editor::Editor;
 pub use paragraph::Paragraph;
@@ -119,18 +122,29 @@ pub fn font_system() -> &'static RwLock<FontSystem> {
     static FONT_SYSTEM: OnceLock<RwLock<FontSystem>> = OnceLock::new();
 
     FONT_SYSTEM.get_or_init(|| {
+        let raw = cosmic_text::FontSystem::new_with_fonts([
+            cosmic_text::fontdb::Source::Binary(Arc::new(
+                include_bytes!("../fonts/Iced-Icons.ttf").as_slice(),
+            )),
+            #[cfg(feature = "fira-sans")]
+            cosmic_text::fontdb::Source::Binary(Arc::new(
+                include_bytes!("../fonts/FiraSans-Regular.ttf").as_slice(),
+            )),
+        ]);
+
+        #[cfg(all(unix, not(any(target_os = "android", target_os = "macos"))))]
+        let (raw, variable_weights) = unix_fallback::configure(raw);
+
+        #[cfg(not(all(
+            unix,
+            not(any(target_os = "android", target_os = "macos"))
+        )))]
+        let variable_weights = Vec::new();
+
         RwLock::new(FontSystem {
-            raw: cosmic_text::FontSystem::new_with_fonts([
-                cosmic_text::fontdb::Source::Binary(Arc::new(
-                    include_bytes!("../fonts/Iced-Icons.ttf").as_slice(),
-                )),
-                #[cfg(feature = "fira-sans")]
-                cosmic_text::fontdb::Source::Binary(Arc::new(
-                    include_bytes!("../fonts/FiraSans-Regular.ttf").as_slice(),
-                )),
-            ]),
+            raw,
             loaded_fonts: HashSet::new(),
-            variable_weights: Vec::new(),
+            variable_weights,
             version: Version::default(),
         })
     })
